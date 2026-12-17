@@ -52,3 +52,5 @@ CLAUDE.local.md
 .DS_Store
 Thumbs.db
 desktop.ini
+# Local measurements (never commit raw device/corpus data).
+/local/

@@ -1,0 +1,2 @@
+# Golden TSV/Markdown and patches must be identical across host checkouts.
+* text=auto eol=lf

@@ -1,0 +1,76 @@
+diff --git a/vita/Cargo.toml b/vita/Cargo.toml
+--- a/vita/Cargo.toml
++++ b/vita/Cargo.toml
+@@ -15,4 +15,7 @@
+ [dependencies]
+ nativeres-core = { path = "../core" }
+ # Unpacks the PSP-depth programs (shaders.rs, core-only inflate: no alloc).
+ miniz_oxide = { version = "0.9", default-features = false }
++
++[features]
++bench-measure = []
+diff --git a/plugin/Cargo.toml b/plugin/Cargo.toml
+--- a/plugin/Cargo.toml
++++ b/plugin/Cargo.toml
+@@ -12,2 +12,5 @@
+ [dependencies]
+ nativeres-vita = { path = "../vita" }
++
++[features]
++bench-measure = ["nativeres-vita/bench-measure"]
+diff --git a/vita/src/lib.rs b/vita/src/lib.rs
+--- a/vita/src/lib.rs
++++ b/vita/src/lib.rs
+@@ -60,4 +60,6 @@
+ pub mod arenas;
+ pub mod basic_programs;
+ pub mod blocks;
++#[cfg(feature = "bench-measure")]
++pub mod bench_measure;
+ pub mod capture;
+diff --git a/vita/src/capture.rs b/vita/src/capture.rs
+--- a/vita/src/capture.rs
++++ b/vita/src/capture.rs
+@@ -2136,3 +2136,7 @@
+ fn log_frame(state: &mut CaptureState, timing: &mut FrameTiming, flip: &RawEvent, recorded: bool, sync: &RingHeader, vram_counts: (u32, u32, u32)) {
++    #[cfg(feature = "bench-measure")]
++    crate::bench_measure::game(sys::now_us(), flip.psp_time_us, timing.frame_number);
++    #[cfg(feature = "bench-measure")]
++    if state.last_frame.dropped_events != 0 { crate::bench_measure::failed(); }
+     // Since the last line: the capture thread waiting for the recorder
+     // thread (room in the draw stream, end of the frame), and the recorder
+diff --git a/vita/src/display_hooks.rs b/vita/src/display_hooks.rs
+--- a/vita/src/display_hooks.rs
++++ b/vita/src/display_hooks.rs
+@@ -429,4 +429,12 @@
+     let next: DisplayQueueAddEntry = core::mem::transmute(DISPLAY_QUEUE_ADD_ENTRY.next());
++    #[cfg(feature = "bench-measure")]
++    if display && !data.is_null() {
++        crate::bench_measure::queue(*(data as *const u32), now(), targets::SHOWN_FRAME_NUMBER.load(Relaxed), SHOWING_OURS.load(Relaxed));
++    }
+     let result = next(old, new, data);
++    #[cfg(feature = "bench-measure")]
++    if display && result < 0 {
++        crate::bench_measure::failed();
++    }
+     if display {
+         ext::after_swap();
+@@ -773,5 +781,9 @@
+     let result = next(frame, sync);
++    #[cfg(feature = "bench-measure")]
++    if result < 0 && !frame.is_null() && (*frame).width != PSP_WIDTH { crate::bench_measure::failed(); }
+     if result >= 0 && !frame.is_null() && (*frame).width != PSP_WIDTH {
+         LOOP_FLIPS.fetch_add(1, Relaxed);
++        #[cfg(feature = "bench-measure")]
++        crate::bench_measure::presented((*frame).base as u32, now());
+     }
+     result
+diff --git a/vita/src/log.rs b/vita/src/log.rs
+--- a/vita/src/log.rs
++++ b/vita/src/log.rs
+@@ -48,3 +48,5 @@
+         sys::sceKernelWaitSema(WAKEUP.load(Ordering::Relaxed), 1, core::ptr::null_mut());
++        #[cfg(feature = "bench-measure")]
++        crate::bench_measure::save(sys::now_us());
+         loop {
+             let chunk = RING.pending();

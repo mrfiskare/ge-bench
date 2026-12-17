@@ -1,0 +1,20 @@
+ge-bench	1
+meta	build	5c03e693327a610ec3e5d043643c4cb1ef32e53b
+meta	variant	fork
+meta	platform	vita
+meta	firmware	replace-with-actual-firmware
+meta	cpu_mhz	444
+meta	gpu_mhz	222
+meta	bus_mhz	222
+meta	resolution	960x544
+meta	settings	replace-with-actual-settings
+meta	scene	replace-with-public-scene-identifier
+meta	warmup_ms	30000
+meta	window_ms	30000
+meta	instrumentation	bench-measure;gpu-drain=off
+meta	source	nativeres-gb1
+meta	synthetic	false
+meta	clock_policy	fixed
+meta	host	replace-with-device-class-not-serial
+meta	boundary	display-setbuf
+meta	patch	nativeres-measure-v1

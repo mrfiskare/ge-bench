@@ -1,0 +1,19 @@
+ge-bench	1
+meta	build	127b070011ad8619a85260731cc1fae162851a85
+meta	variant	upstream
+meta	platform	host
+meta	firmware	na
+meta	cpu_mhz	na
+meta	gpu_mhz	na
+meta	bus_mhz	na
+meta	resolution	960x544
+meta	settings	default;experiment=0
+meta	scene	synthetic-rectangle
+meta	warmup_ms	0
+meta	window_ms	0
+meta	instrumentation	replay-instrument
+meta	source	nativeres-replay
+meta	synthetic	true
+meta	clock_policy	uncontrolled
+meta	host	set-public-host-description
+meta	boundary	capture-batch

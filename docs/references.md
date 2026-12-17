@@ -2,6 +2,18 @@
 
 Public sources inspected while this repository was set up. Revisions are the ones read at setup time; re-verify before reuse, since upstreams move. A listed license is what the source states or what GitHub detects. Check the actual files before copying anything.
 
+## Implementation-session re-verification
+
+- NativeRes fork: `5c03e693327a610ec3e5d043643c4cb1ef32e53b`, clean read-only input.
+- NativeRes upstream/reference: `8d19c9562686d58da42218077b401f1b6f23050e`, clean.
+- PPSSPP: `de655576d26d54aa77f820d5640f9a13cd5d3197`, source inspected.
+- PPSSPP-framedumps: public remote HEAD `e94a1c214cbda54ec8c9cb8d8a35734239760030`;
+  available local directory has no checked-out data or valid HEAD. No corpus run.
+- ge-gxm: deliberately not inspected, linked, tested or modified during implementation;
+  concurrent development is independent. Historical revision below is not a verified current interface.
+
+See [sources](sources.md) for precise timing semantics and [verification](verification.md) for checks.
+
 | Source | Revision inspected | License | Use here |
 |---|---|---|---|
 | [NativeRes (upstream)](https://github.com/Divi-0/adrenaline-native-res) | `8140645230b629130330e36bafb4a6d48edeffd0` (main, 2026-12-15) | GPL-3.0-or-later | Integration base. Rust workspace: `core` (host-testable GE handling), `vita`, `plugin`, `psp`, `replay`, `shadercompiler`. Direct reuse with notices. |

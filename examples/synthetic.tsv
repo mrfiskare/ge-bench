@@ -1,0 +1,24 @@
+ge-bench	1
+meta	build	127b070011ad8619a85260731cc1fae162851a85
+meta	variant	fork
+meta	platform	host
+meta	firmware	na
+meta	cpu_mhz	na
+meta	gpu_mhz	na
+meta	bus_mhz	na
+meta	resolution	960x544
+meta	settings	synthetic-only
+meta	scene	generated-cadence
+meta	warmup_ms	0
+meta	window_ms	100
+meta	instrumentation	synthetic
+meta	source	generated
+meta	synthetic	true
+meta	clock_policy	na
+meta	host	synthetic
+meta	boundary	queue-accepted
+event	native	1	us	vita-process	display-queue	1
+event	repeat	16668	us	vita-process	display-queue	1
+event	fallback	33335	us	vita-process	display-queue	-
+event	native	50002	us	vita-process	display-queue	2
+event	native	66669	us	vita-process	display-queue	3
