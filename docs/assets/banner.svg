@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">ge-bench: Measure first. Optimize what matters.</title>
+  <desc id="desc">Bar chart with a dashed frame-budget line. Project banner; not output from any game.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1b20"/>
+      <stop offset="1" stop-color="#0f2c33"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="220" rx="20" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="218" rx="19" fill="none" stroke="#1d4a52" stroke-width="2"/>
+  <g transform="translate(44 40)">
+    <rect x="0" y="0" width="140" height="140" rx="22" fill="#0f2e35" stroke="#2dd4bf" stroke-width="3"/>
+    <rect x="24" y="78" width="16" height="40" rx="3" fill="#5eead4"/>
+    <rect x="48" y="56" width="16" height="62" rx="3" fill="#2dd4bf"/>
+    <rect x="72" y="92" width="16" height="26" rx="3" fill="#5eead4"/>
+    <rect x="96" y="40" width="16" height="78" rx="3" fill="#14b8a6"/>
+    <line x1="18" y1="50" x2="122" y2="50" stroke="#f0fdfa" stroke-width="2" stroke-dasharray="6 5"/>
+    <circle cx="104" cy="28" r="7" fill="none" stroke="#f0fdfa" stroke-width="2.5"/>
+  </g>
+  <text x="222" y="98" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="52" font-weight="700" fill="#ecfeff">ge-bench</text>
+  <text x="224" y="140" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#99f6e4">Measure first. Optimize what matters.</text>
+  <rect x="224" y="158" width="64" height="3" rx="1.5" fill="#2dd4bf"/>
+  <text x="224" y="188" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" letter-spacing="1.5" fill="#6fb8ae">PSP GE · VITA GXM · NATIVE 960×544</text>
+</svg>

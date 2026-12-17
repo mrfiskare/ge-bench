@@ -1,0 +1,54 @@
+# Build output
+/target/
+/build/
+/dist/
+/out/
+**/*.rs.bk
+/.cargo-home/
+
+# Generated Vita/PSP binaries (built, never committed)
+*.vpk
+*.velf
+*.self
+*.suprx
+*.skprx
+*.prx
+
+# Test, benchmark and capture output
+/results/
+/reports/local/
+/captures/
+*.profraw
+*.log
+
+# Local corpora and private dumps (point to them with GE_CORPUS_DIR / NATIVERES_TESTS).
+# Small synthetic fixtures belong in tests/fixtures/ and stay tracked.
+/corpus/
+/dumps/
+*.ppdmp
+
+# Game images, firmware and saves must never be committed
+*.iso
+*.cso
+*.PBP
+*.PUP
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.local.toml
+
+# IDE and AI-agent local state
+.vscode/
+.idea/
+*.swp
+*~
+.claude/settings.local.json
+CLAUDE.local.md
+.aider*
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
