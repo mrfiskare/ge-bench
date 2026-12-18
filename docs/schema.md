@@ -18,6 +18,8 @@ Event timestamps are mandatory exact integers <= 2^53. Supported units: `ns`,
 `us`, `ms`, `s`, `cycles`, `count`, `bytes`, `fps`, `percent`. Clocks and lanes
 are explicit identifiers. A duration in cycles is not automatically converted to
 time, and GPU submission/wait is never renamed GPU execution.
+Duration rows require time or cycles. A metric name/clock/lane cannot mix kinds
+or units in one run: that would silently merge incompatible summary semantics.
 
 ## Required metadata
 
@@ -48,6 +50,7 @@ are **examples**: replace their build and other conditions before real imports.
 Event names are `game`, `native`, `repeat`, `fallback`, `other`.
 
 - `game`: completed/observed PSP game flip, with a unique frame ID.
+  This is an observed flip call, not proof of game simulation progress.
 - `native`: distinct secondary-renderer 960×544 frame at the stated boundary.
 - `repeat`: presentation of the last native ID again, never native success.
 - `fallback`: Sony's scaled picture, including CPU-drawn pictures. ID may be `-`.

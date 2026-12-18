@@ -39,6 +39,11 @@ diff --git a/vita/src/capture.rs b/vita/src/capture.rs
 +    if state.last_frame.dropped_events != 0 { crate::bench_measure::failed(); }
      // Since the last line: the capture thread waiting for the recorder
      // thread (room in the draw stream, end of the frame), and the recorder
+@@ -2144,2 +2148,4 @@
+     let run_us = crate::threads::run_us();
++    #[cfg(feature = "bench-measure")]
++    crate::bench_measure::capture(sys::now_us(), timing.frame_number, [timing.vita_time_us as u64, run_us.wrapping_sub(timing.last_run_us) as u64, state.copies.us as u64, stream_waited_us as u64, stream_busy_us as u64, state.copies.direct_bytes as u64]);
+     let table = vram_table();
 diff --git a/vita/src/display_hooks.rs b/vita/src/display_hooks.rs
 --- a/vita/src/display_hooks.rs
 +++ b/vita/src/display_hooks.rs
@@ -74,3 +79,10 @@ diff --git a/vita/src/log.rs b/vita/src/log.rs
 +        crate::bench_measure::save(sys::now_us());
          loop {
              let chunk = RING.pending();
+diff --git a/scripts/build-plugin.sh b/scripts/build-plugin.sh
+--- a/scripts/build-plugin.sh
++++ b/scripts/build-plugin.sh
+@@ -23,2 +23,3 @@
+ cargo $NIGHTLY build --release -p nativeres-plugin --target $VITA_TARGET \
++  ${BENCH_MEASURE:+--features bench-measure} \
+   -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem

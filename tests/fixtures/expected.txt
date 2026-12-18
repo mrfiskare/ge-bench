@@ -1,0 +1,8 @@
+# Synthetic writer baseline at NativeRes 5c03e693327a610ec3e5d043643c4cb1ef32e53b.
+# CPU path; diff is against the deliberately black synthetic reference, not hardware.
+synthetic/changing hash=2584fa873cb76d95 diff=0.17
+synthetic/many-draws hash=d1cab1b6c5e496f7 diff=0.17
+synthetic/multiple-lists hash=335cc6235629adba diff=0.50
+synthetic/rectangle hash=468e728547d2fd3c diff=0.50
+synthetic/repeated hash=cd3ad679aa5f15c7 diff=0.17
+synthetic/textured hash=b80fd1baad150355 diff=0.17

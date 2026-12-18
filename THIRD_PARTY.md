@@ -10,6 +10,13 @@ and modifications are recorded in the source header. It calls upstream's own
 snapshot/dump writers and contains no game data. NativeRes project:
 https://github.com/Divi-0/adrenaline-native-res
 
+The generator now adds framebuffer/scissor setup, multiple lists, textures,
+resource reuse/change and many-draw workloads. Committed expected hashes are
+synthetic replay baselines, not PSP image or performance evidence.
+`patches/vitasdk-linker-compat.patch` adapts NativeRes's GPL-3.0-or-later
+`scripts/build-plugin.sh` and `scripts/hot-order.py` at the same revision to older
+GNU ld's augmenting script syntax. No upstream notices were removed.
+
 PPSSPP source was consulted for format/instrumentation behavior only; no PPSSPP
 source was copied. PPSSPP-framedumps has no clear redistribution license and is
 used only as an optional external input reference. No commercial dumps, screenshots,

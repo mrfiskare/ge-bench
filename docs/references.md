@@ -2,15 +2,17 @@
 
 Public sources inspected while this repository was set up. Revisions are the ones read at setup time; re-verify before reuse, since upstreams move. A listed license is what the source states or what GitHub detects. Check the actual files before copying anything.
 
-## Implementation-session re-verification
+## Acceptance-audit re-verification
 
 - NativeRes fork: `5c03e693327a610ec3e5d043643c4cb1ef32e53b`, clean read-only input.
 - NativeRes upstream/reference: `8d19c9562686d58da42218077b401f1b6f23050e`, clean.
-- PPSSPP: `de655576d26d54aa77f820d5640f9a13cd5d3197`, source inspected.
+- PPSSPP: `de655576d26d54aa77f820d5640f9a13cd5d3197`, isolated headless build; 52/52 CI-corpus cases pass.
 - PPSSPP-framedumps: public remote HEAD `e94a1c214cbda54ec8c9cb8d8a35734239760030`;
-  available local directory has no checked-out data or valid HEAD. No corpus run.
-- ge-gxm: deliberately not inspected, linked, tested or modified during implementation;
-  concurrent development is independent. Historical revision below is not a verified current interface.
+  original local directory remains incomplete and untouched. A separate partial clone acquired one
+  lighting dump and its PSP reference; upstream software replay/reference comparison passes (1/1).
+- ge-gxm: public revision `f604b2dc19e31295931fec64c4b967ff179b4692`; README,
+  validation, coverage/ppdmp tools and `app/main.c` inspected for CASE/SUITE grammar.
+  No active development checkout, library or harness is a dependency.
 
 See [sources](sources.md) for precise timing semantics and [verification](verification.md) for checks.
 

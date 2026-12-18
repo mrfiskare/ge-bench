@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use ge_bench::{
-    import_diagnostics, import_live, import_log, import_replay, markdown, summarize, Result, Run,
+    import_diagnostics, import_ge_gxm, import_live, import_log, import_replay, markdown, summarize,
+    Result, Run,
 };
 use std::{
     env, fs,
@@ -12,10 +13,11 @@ const HELP: &str = "ge-bench commands:
   validate RUN.tsv
   report RUN.tsv [OTHER.tsv]             Markdown to stdout
   summary RUN.tsv                        versioned TSV to stdout
-  import replay|capture|render|diagnostics|live META.tsv INPUT.log OUT.tsv
+  import replay|capture|render|diagnostics|live|ge-gxm META.tsv INPUT.log OUT.tsv
   replay META.tsv EXECUTABLE DUMP MODE WARMUP_BATCHES SAMPLES RUNS OUT.tsv
   regression NATIVERES_ROOT              delegates existing corpus test
   fixture NATIVERES_ROOT OUT.bin          synthetic dump via upstream writer
+  fixture-suite NATIVERES_ROOT OUT_DIR    six generated workloads via upstream writer
   patch-test NATIVERES_ROOT all           host-check actual measurement module
 Metadata file: ge-bench TSV header and metadata rows; no records.
 Replay uses the supplied existing NativeRes binary, never a renderer in ge-bench.
@@ -45,7 +47,7 @@ fn execute() -> Result<()> {
         ["report", p] => print!("{}", markdown(&load(p)?, None)?),
         ["report", p, q] => print!("{}", markdown(&load(p)?, Some(&load(q)?))?),
         ["summary", p] => print!("{}", summarize(&load(p)?)?.encode()),
-        [command @ ("fixture" | "patch-test"), root, out] => {
+        [command @ ("fixture" | "fixture-suite" | "patch-test"), root, out] => {
             let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
             let core = root.join("core").to_string_lossy().replace('\\', "/");
             if core.contains(['\"', '\n', '\r']) {
@@ -55,9 +57,16 @@ fn execute() -> Result<()> {
             fs::create_dir(&scratch).map_err(|e| e.to_string())?;
             let result = (|| -> Result<()> {
                 fs::write(scratch.join("Cargo.toml"),format!("[package]\nname=\"ge-bench-fixture\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[[bin]]\nname=\"fixture\"\npath=\"main.rs\"\n[dependencies]\nnativeres-core={{path=\"{core}\"}}\n")).map_err(|e|e.to_string())?;
+                fs::write(scratch.join("analysis.rs"), include_str!("lib.rs"))
+                    .map_err(|e| e.to_string())?;
+                fs::write(
+                    scratch.join("host-meta.tsv"),
+                    include_str!("../examples/host-meta.tsv"),
+                )
+                .map_err(|e| e.to_string())?;
                 fs::write(
                     scratch.join("main.rs"),
-                    if *command == "fixture" {
+                    if *command != "patch-test" {
                         include_str!("../tools/native_fixture.rs")
                     } else {
                         include_str!("../tools/patch_harness.rs")
@@ -69,7 +78,7 @@ fn execute() -> Result<()> {
                     include_str!("../patches/bench_measure.rs"),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = if *command == "fixture" {
+                let out = if *command != "patch-test" {
                     env::current_dir().map_err(|e| e.to_string())?.join(out)
                 } else {
                     Path::new(out).to_path_buf()
@@ -79,6 +88,11 @@ fn execute() -> Result<()> {
                     .arg(scratch.join("Cargo.toml"))
                     .arg("--")
                     .arg(out)
+                    .args(if *command == "fixture-suite" {
+                        vec!["suite"]
+                    } else {
+                        vec![]
+                    })
                     .env("RUST_MIN_STACK", "16777216")
                     .status()
                     .map_err(|e| e.to_string())?;
@@ -111,6 +125,9 @@ fn execute() -> Result<()> {
                 }
                 "diagnostics" => {
                     import_diagnostics(&mut r, &text)?;
+                }
+                "ge-gxm" => {
+                    import_ge_gxm(&mut r, &text)?;
                 }
                 _ => return Err("unknown adapter".into()),
             }
@@ -160,6 +177,7 @@ fn execute() -> Result<()> {
                     &String::from_utf8(output.stdout).map_err(|e| e.to_string())?,
                 )?;
                 if imported != 1
+                    || r.meta.get("batch_runs") != Some(&runs.to_string())
                     || r.records
                         .last()
                         .is_none_or(|x| x.name != format!("capture.{mode}.batch_mean"))
@@ -189,7 +207,7 @@ fn execute() -> Result<()> {
                 eprintln!("SKIP: NATIVERES_TESTS not configured; no corpus validation performed");
                 return Ok(());
             };
-            let corpus = Path::new(&corpus);
+            let corpus = fs::canonicalize(Path::new(&corpus)).map_err(|e| e.to_string())?;
             if !corpus.join("dumps").is_dir()
                 || !corpus.join("expected.txt").is_file()
                 || !corpus.join("expected-raw.txt").is_file()
@@ -217,6 +235,7 @@ fn execute() -> Result<()> {
                 .map_or_else(|| cwd.join("target/nativeres"), |p| cwd.join(p));
             let status = Command::new("cargo")
                 .current_dir(root)
+                .env("NATIVERES_TESTS", &corpus)
                 .env("CARGO_TARGET_DIR", target)
                 .args([
                     "test",

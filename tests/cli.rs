@@ -58,3 +58,33 @@ fn corpus_absent_is_explicit_skip_and_update_is_rejected() {
         .status
         .success());
 }
+
+#[test]
+fn all_adapters_through_cli_reject_bad_inputs_and_roundtrip_outputs() {
+    let dir = std::env::temp_dir().join(format!("ge-bench-adapters-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = dir.join("meta.tsv");
+    let input = dir.join("input.log");
+    let out = dir.join("out.tsv");
+    for (adapter, boundary, text) in [
+        ("replay", "capture-batch", "full: 12us per frame, 1 draws (10 runs)\n"),
+        ("capture", "capture-log", "frame=1 cpu=12us run=10us copy=2us/1x/1direct/4k stream=0waited/3busy draws=1 cmds=6 dropped=0\n"),
+        ("render", "render-window", "frames=1 avg_total=12us gpu=0us convert=0us evictions=0 texture_kb=4\n"),
+        ("diagnostics", "diagnostic-label", "GAME 60 DRAWN 30 LOW 30\nHELD 30 SKIP 0 GAP 33\nCPU 1.0 MAX 2.0 SWAP 0.1\n"),
+        ("live", "display-setbuf", "gb1\tgame\t1\t1\ngb1\tnative\t2\t1\ngb1\tqueue_latency\t1\t1\ngb1\tend\t0\t0\n"),
+        ("ge-gxm", "render-readback", "CASE 0 clear scale=2 pixels=522240 mismatches=0 rc=0 iterations=4 elapsed_us=100\nSUITE cases=1 failed=0\n"),
+    ] {
+        let mut r = ge_bench::Run::parse(include_str!("../examples/host-meta.tsv")).unwrap();
+        r.meta.insert("boundary".into(), boundary.into());
+        std::fs::write(&meta, r.encode()).unwrap();
+        std::fs::write(&input, text).unwrap();
+        let result = cli().args(["import", adapter]).arg(&meta).arg(&input).arg(&out).output().unwrap();
+        assert!(result.status.success(), "{adapter}: {}", String::from_utf8_lossy(&result.stderr));
+        for command in ["validate", "report", "summary"] {
+            assert!(cli().arg(command).arg(&out).output().unwrap().status.success());
+        }
+        std::fs::write(&input, "unsupported input").unwrap();
+        assert!(!cli().args(["import", adapter]).arg(&meta).arg(&input).arg(&out).output().unwrap().status.success());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

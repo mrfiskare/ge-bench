@@ -171,10 +171,27 @@ impl Run {
                 return Err(format!("Vita requires {k}"));
             }
         }
+        if self
+            .meta
+            .get("drawtiming")
+            .is_some_and(|v| !matches!(v.as_str(), "on" | "off"))
+        {
+            return Err("drawtiming must be on or off".into());
+        }
         let mut times = BTreeMap::new();
+        let mut metrics = BTreeMap::new();
         let mut ids = BTreeSet::new();
         let mut last_native: BTreeMap<(&str, &str), &str> = BTreeMap::new();
         for r in &self.records {
+            if r.kind != "event" {
+                let key = (&r.name, &r.clock, &r.lane);
+                if metrics
+                    .insert(key, (&r.kind, &r.unit))
+                    .is_some_and(|old| old != (&r.kind, &r.unit))
+                {
+                    return Err("mixed kinds or units for one metric".into());
+                }
+            }
             if !matches!(
                 r.kind.as_str(),
                 "event" | "duration" | "aggregate" | "counter"
@@ -231,6 +248,11 @@ impl Run {
                 {
                     return Err("repeat must reference the last native frame in its lane".into());
                 }
+            }
+            if r.kind == "duration"
+                && !matches!(r.unit.as_str(), "ns" | "us" | "ms" | "s" | "cycles")
+            {
+                return Err("duration needs time or cycle units".into());
             }
         }
         Ok(())
@@ -449,6 +471,12 @@ pub fn markdown(a: &Run, b: Option<&Run>) -> Result<String> {
     }
     let sa = summarize(a)?;
     let sb = b.map(summarize).transpose()?;
+    let other_metrics: BTreeMap<_, _> = sb
+        .as_ref()
+        .into_iter()
+        .flat_map(|r| &r.records)
+        .map(|r| ((&r.name, &r.unit, &r.clock, &r.lane), r.value))
+        .collect();
     let mut out = String::from("# ge-bench report\n\nPercentiles: nearest rank. 1% low: 1000 / mean of slowest ceil(N/100) intervals in ms (at least one).\nCadence is between distinct events, not vblank counts. Stages may overlap or nest: never summed.\nAggregate/batch timings have no frametime percentiles. GPU submit/wait is not GPU execution.\n\n");
     if a.meta["synthetic"] == "true" {
         out.push_str("**SYNTHETIC — not benchmark evidence.**\n\n");
@@ -467,14 +495,10 @@ pub fn markdown(a: &Run, b: Option<&Run>) -> Result<String> {
     }
     out.push_str("\n| Metric | Unit | Clock / lane | A | B | B − A | Change |\n|---|---|---|---:|---:|---:|---:|\n");
     for r in &sa.records {
-        let other = sb
-            .as_ref()
-            .and_then(|b| {
-                b.records.iter().find(|x| {
-                    x.name == r.name && x.unit == r.unit && x.clock == r.clock && x.lane == r.lane
-                })
-            })
-            .and_then(|r| r.value);
+        let other = other_metrics
+            .get(&(&r.name, &r.unit, &r.clock, &r.lane))
+            .copied()
+            .flatten();
         let delta = r.value.zip(other).map(|(a, b)| b - a);
         let pct = r
             .value
@@ -517,6 +541,14 @@ pub fn duration(s: &str) -> Result<(f64, &'static str)> {
 }
 
 pub fn import_replay(run: &mut Run, text: &str) -> Result<usize> {
+    if run.meta.get("platform").is_none_or(|v| v != "host")
+        || run
+            .meta
+            .get("boundary")
+            .is_none_or(|v| v != "capture-batch")
+    {
+        return Err("replay requires host/capture-batch metadata".into());
+    }
     let before = run.records.len();
     for l in text.lines() {
         let Some((mode, rest)) = l.trim().split_once(':') else {
@@ -544,8 +576,8 @@ pub fn import_replay(run: &mut Run, text: &str) -> Result<usize> {
         run.records.push(Record::new(
             "aggregate",
             &format!("capture.{mode}.batch_mean"),
-            Some(v),
-            unit,
+            Some(to_ms(v, unit).unwrap()),
+            "ms",
             "host-instant",
             "replay",
             "-",
@@ -569,6 +601,125 @@ pub fn import_log(run: &mut Run, text: &str, render: bool) -> Result<usize> {
         if !recognized {
             continue;
         }
+        let empty_window = render && line.split_whitespace().any(|token| token == "frames=0");
+        if !render {
+            for token in line.split_whitespace() {
+                let Some((key, value)) = token.split_once('=') else {
+                    continue;
+                };
+                let fields: Vec<_> = value.split('/').collect();
+                let mut emit = |name: &str,
+                                value: &str,
+                                suffix: &str,
+                                kind: &str,
+                                unit: &str,
+                                lane: &str,
+                                scale: f64|
+                 -> Result<()> {
+                    let value = value
+                        .strip_suffix(suffix)
+                        .ok_or("malformed compound capture field")?;
+                    run.records.push(Record::new(
+                        kind,
+                        name,
+                        number(value)?.map(|v| v * scale),
+                        unit,
+                        "vita-process",
+                        lane,
+                        "-",
+                    ));
+                    Ok(())
+                };
+                match key {
+                    "walk" => {
+                        if fields.len() != 3 {
+                            return Err("malformed walk field".into());
+                        }
+                        for (name, value, suffix) in [
+                            ("capture.walk", fields[0], ""),
+                            ("capture.copies_wait", fields[1], ""),
+                            ("capture.walk_stream_wait", fields[2], "ms"),
+                        ] {
+                            emit(name, value, suffix, "duration", "ms", "capture", 1.)?;
+                        }
+                    }
+                    "copy" => {
+                        if fields.len() != 4 {
+                            return Err("malformed copy field".into());
+                        }
+                        emit(
+                            "capture.copy",
+                            fields[0],
+                            "us",
+                            "duration",
+                            "us",
+                            "capture",
+                            1.,
+                        )?;
+                        emit(
+                            "capture.copy_calls",
+                            fields[1],
+                            "x",
+                            "counter",
+                            "count",
+                            "capture",
+                            1.,
+                        )?;
+                        emit(
+                            "capture.direct_copies",
+                            fields[2],
+                            "direct",
+                            "counter",
+                            "count",
+                            "capture",
+                            1.,
+                        )?;
+                        emit(
+                            "capture.direct_bytes",
+                            fields[3],
+                            "k",
+                            "counter",
+                            "bytes",
+                            "capture",
+                            1024.,
+                        )?;
+                    }
+                    "stream" => {
+                        if fields.len() != 2 {
+                            return Err("malformed stream field".into());
+                        }
+                        emit(
+                            "capture.stream_wait",
+                            fields[0],
+                            "waited",
+                            "duration",
+                            "us",
+                            "capture",
+                            1.,
+                        )?;
+                        emit(
+                            "recorder.busy",
+                            fields[1],
+                            "busy",
+                            "duration",
+                            "us",
+                            "recorder",
+                            1.,
+                        )?;
+                    }
+                    "free" | "ours" => emit(
+                        &format!("memory.{key}"),
+                        value,
+                        "k",
+                        "aggregate",
+                        "bytes",
+                        "capture",
+                        1024.,
+                    )?,
+                    _ => (),
+                }
+            }
+        }
         for token in line.split_whitespace() {
             let Some((key, value)) = token.split_once('=') else {
                 continue;
@@ -585,6 +736,11 @@ pub fn import_log(run: &mut Run, text: &str, render: bool) -> Result<usize> {
                         | "indices"
                         | "end"
                         | "gpu"
+                        | "lookup"
+                        | "tex_begin"
+                        | "tex_hash"
+                        | "palette"
+                        | "avg_refresh"
                 )
             } else {
                 matches!(key, "cpu" | "run")
@@ -592,9 +748,12 @@ pub fn import_log(run: &mut Run, text: &str, render: bool) -> Result<usize> {
             if timing {
                 let (v, unit) = duration(value)?;
                 // gpu=0 is emitted when timing is disabled; it is not evidence of zero GPU work.
-                let measured = !(render
-                    && key == "gpu"
-                    && run.meta.get("gpu_measure").is_none_or(|s| s == "off"));
+                let measured = !empty_window
+                    && !(render
+                        && ((key == "gpu"
+                            && run.meta.get("gpu_measure").is_none_or(|s| s == "off"))
+                            || (matches!(key, "convert" | "indices")
+                                && run.meta.get("drawtiming").is_none_or(|s| s != "on"))));
                 let name = if key == "gpu" {
                     "render.finish_wait".into()
                 } else {
@@ -605,11 +764,51 @@ pub fn import_log(run: &mut Run, text: &str, render: bool) -> Result<usize> {
                     &name,
                     measured.then_some(v),
                     unit,
-                    "vita-process",
+                    if !render && key == "run" {
+                        "vita-thread-cpu"
+                    } else {
+                        "vita-process"
+                    },
                     if render { "display" } else { "capture" },
                     "-",
                 ));
-            } else if render && matches!(key, "hashed_kb_per_frame" | "texture_kb" | "arena_kb") {
+            } else if render
+                && matches!(
+                    key,
+                    "draws_per_frame"
+                        | "gxm_draws_per_frame"
+                        | "tex_finds"
+                        | "tex_scans"
+                        | "vertex_reserves"
+                        | "fragment_reserves"
+                        | "fragment_kept"
+                        | "vertex_reserves_saved"
+                        | "heap_allocations"
+                        | "heap_failed"
+                        | "heap_bad_frees"
+                        | "heap_peak"
+                )
+            {
+                run.records.push(Record::new(
+                    "aggregate",
+                    &format!("render.{key}"),
+                    number(value)?,
+                    if key == "heap_peak" { "bytes" } else { "count" },
+                    "vita-process",
+                    "display",
+                    "-",
+                ));
+            } else if render
+                && matches!(
+                    key,
+                    "hashed_kb_per_frame"
+                        | "texture_kb"
+                        | "arena_kb"
+                        | "free_user_kb"
+                        | "free_cdram_kb"
+                        | "pool_kb"
+                )
+            {
                 run.records.push(Record::new(
                     "aggregate",
                     &format!("render.{key}.bytes"),
@@ -622,7 +821,17 @@ pub fn import_log(run: &mut Run, text: &str, render: bool) -> Result<usize> {
             } else if render
                 && matches!(
                     key,
-                    "frames" | "fallback_frames" | "cpu_frames" | "moved_on_frames"
+                    "frames"
+                        | "fallback_frames"
+                        | "cpu_frames"
+                        | "moved_on_frames"
+                        | "decodes"
+                        | "refreshes"
+                        | "evictions"
+                        | "target_evictions"
+                        | "create_failures"
+                        | "pool_waits"
+                        | "reserve_failures"
                 )
             {
                 run.records.push(Record::new(
@@ -664,6 +873,13 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
     }
     let before = run.records.len();
     let mut ended = false;
+    let mut pending = None;
+    if text
+        .lines()
+        .any(|l| l.starts_with("gb") && !l.starts_with("gb1\t"))
+    {
+        return Err("unsupported live record version".into());
+    }
     for line in text.lines().filter(|l| l.starts_with("gb1\t")) {
         let f: Vec<_> = line.split('\t').collect();
         if f.len() != 4 {
@@ -672,11 +888,17 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
         if ended {
             return Err("gb1 data after end marker".into());
         }
+        if pending.is_some() && f[1] != "queue_latency" {
+            return Err("missing paired queue latency".into());
+        }
         if f[1] == "end" && f[2] == "0" && f[3] == "0" {
             ended = true;
             continue;
         }
         if f[1] == "queue_latency" {
+            if pending.take() != Some(f[3]) || number(f[2])?.is_none() {
+                return Err("unpaired or missing queue latency".into());
+            }
             run.records.push(Record::new(
                 "duration",
                 "queue_to_setbuf",
@@ -684,6 +906,30 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
                 "us",
                 "vita-process",
                 "display-setbuf",
+                f[3],
+            ));
+            continue;
+        }
+        if let Some((name, clock, lane)) = match f[1] {
+            "capture_cpu" => Some(("capture.cpu", "vita-process", "capture")),
+            "capture_run" => Some(("capture.run", "vita-thread-cpu", "capture")),
+            "capture_copy" => Some(("capture.copy", "vita-process", "capture")),
+            "stream_wait" => Some(("capture.stream_wait", "vita-process", "capture")),
+            "recorder_busy" => Some(("recorder.busy", "vita-process", "recorder")),
+            "copy_bytes" => Some(("capture.direct_bytes", "vita-process", "capture")),
+            _ => None,
+        } {
+            run.records.push(Record::new(
+                if f[1] == "copy_bytes" {
+                    "counter"
+                } else {
+                    "duration"
+                },
+                name,
+                number(f[2])?,
+                if f[1] == "copy_bytes" { "bytes" } else { "us" },
+                clock,
+                lane,
                 f[3],
             ));
             continue;
@@ -705,6 +951,9 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
             lane,
             f[3],
         ));
+        if name != "game" {
+            pending = Some(f[3]);
+        }
     }
     if before == run.records.len() || !ended {
         return Err("no complete gb1 session (missing measurements/end marker)".into());
@@ -755,6 +1004,91 @@ pub fn import_diagnostics(run: &mut Run, text: &str) -> Result<usize> {
     }
     if before == run.records.len() {
         return Err("no NativeRes diagnostics found".into());
+    }
+    Ok(run.records.len() - before)
+}
+
+/// ge-gxm app/main.c CASE/SUITE output at f604b2d; render + sync + readback batch timing.
+pub fn import_ge_gxm(run: &mut Run, text: &str) -> Result<usize> {
+    if run
+        .meta
+        .get("boundary")
+        .is_none_or(|v| v != "render-readback")
+    {
+        return Err("ge-gxm requires boundary=render-readback".into());
+    }
+    let scale = match run.meta.get("resolution").map(String::as_str) {
+        Some("480x272") => "1",
+        Some("960x544") => "2",
+        _ => return Err("unsupported ge-gxm resolution".into()),
+    };
+    let mut count = 0;
+    let mut ended = false;
+    let mut cases = BTreeSet::new();
+    let before = run.records.len();
+    for line in text.lines() {
+        let fields: BTreeMap<_, _> = line
+            .split_whitespace()
+            .filter_map(|s| s.split_once('='))
+            .collect();
+        if line.starts_with("CASE ") && !ended {
+            count += 1;
+            let case_scale = fields.get("scale").ok_or("missing scale")?;
+            if !matches!(*case_scale, "1" | "2") {
+                return Err("invalid case scale".into());
+            }
+            let id = line.split_whitespace().nth(1).ok_or("missing case ID")?;
+            id.parse::<u32>().map_err(|_| "invalid case ID")?;
+            if !cases.insert((*case_scale, id)) {
+                return Err("duplicate case ID/scale".into());
+            }
+            for key in ["rc", "mismatches"] {
+                if fields.get(key) != Some(&"0") {
+                    return Err("failed ge-gxm case".into());
+                }
+            }
+            let n = fields
+                .get("iterations")
+                .ok_or("missing iterations")?
+                .parse::<u32>()
+                .map_err(|_| "invalid iterations")?;
+            if n == 0 {
+                return Err("zero iterations".into());
+            }
+            let elapsed = number(fields.get("elapsed_us").ok_or("missing elapsed_us")?)?
+                .ok_or("missing elapsed_us")?;
+            if fields.get("scale") == Some(&scale) {
+                let key = format!("ge_gxm.case_{id}.iterations");
+                if run.meta.get(&key).is_some_and(|v| v != &n.to_string()) {
+                    return Err("mixed case iteration counts".into());
+                }
+                run.meta.insert(key, n.to_string());
+                run.records.push(Record::new(
+                    "aggregate",
+                    &format!("ge_gxm.case_{id}.render_readback.batch_mean"),
+                    Some(elapsed / n as f64 / 1000.),
+                    "ms",
+                    "vita-process",
+                    "conformance",
+                    "-",
+                ));
+            }
+        } else if line.starts_with("SUITE ") {
+            if ended
+                || fields.get("failed") != Some(&"0")
+                || fields.get("cases").and_then(|v| v.parse::<usize>().ok()) != Some(count)
+            {
+                return Err("failed or incomplete ge-gxm suite".into());
+            }
+            ended = true;
+        } else if (line.starts_with("STOP ") || line.starts_with("DONE "))
+            && (fields.get("rc") != Some(&"0") || fields.get("cleanup").is_some_and(|v| *v != "0"))
+        {
+            return Err("ge-gxm session failed".into());
+        }
+    }
+    if !ended || before == run.records.len() {
+        return Err("no complete ge-gxm suite".into());
     }
     Ok(run.records.len() - before)
 }

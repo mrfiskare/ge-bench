@@ -10,6 +10,8 @@ const SAMPLE_US: u64 = 30_000_000;
 static START: AtomicU64 = AtomicU64::new(0);
 static GAME: LogRing<{ 256 * 1024 }> = LogRing::new();
 static DISPLAY: LogRing<{ 256 * 1024 }> = LogRing::new();
+static STAGES: LogRing<{ 512 * 1024 }> = LogRing::new();
+static LAST_NOW: AtomicU64 = AtomicU64::new(0);
 static LAST_GAME: AtomicU32 = AtomicU32::new(0);
 static GAME_TIME: AtomicU64 = AtomicU64::new(0);
 static LAST_NATIVE: AtomicU32 = AtomicU32::new(0);
@@ -42,7 +44,7 @@ fn sampling(now: u64) -> bool {
     start != 0 && now >= start + WARMUP_US && now < start + WARMUP_US + SAMPLE_US
 }
 
-fn append(ring: &LogRing<{ 256 * 1024 }>, kind: &str, time: u64, id: u32) {
+fn append<const N: usize>(ring: &LogRing<N>, kind: &str, time: u64, id: u32) {
     let mut bytes = [0u8; 80];
     let mut text = TextBuffer::new(&mut bytes);
     let _ = writeln!(text, "gb1\t{kind}\t{time}\t{id}");
@@ -52,6 +54,9 @@ fn append(ring: &LogRing<{ 256 * 1024 }>, kind: &str, time: u64, id: u32) {
 
 /// Capture thread only, for every observed game flip, regardless of recording.
 pub fn game(now: u64, psp_time: u32, frame: u32) {
+    if now == 0 || now <= LAST_NOW.swap(now, Ordering::Relaxed) {
+        failed();
+    }
     if START
         .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
@@ -69,6 +74,25 @@ pub fn game(now: u64, psp_time: u32, frame: u32) {
     }
     if sampling(now) {
         append(&GAME, "game", GAME_TIME.load(Ordering::Relaxed), frame);
+    }
+}
+
+/// Capture producer only: already computed upstream timings, no extra timer reads.
+pub fn capture(now: u64, frame: u32, values: [u64; 6]) {
+    if sampling(now) {
+        for (name, value) in [
+            "capture_cpu",
+            "capture_run",
+            "capture_copy",
+            "stream_wait",
+            "recorder_busy",
+            "copy_bytes",
+        ]
+        .into_iter()
+        .zip(values)
+        {
+            append(&STAGES, name, value, frame);
+        }
     }
 }
 
@@ -153,6 +177,18 @@ pub fn save(now: u64) {
     {
         return;
     }
+    // Missing in-window callbacks invalidate completeness, without guessing a drop count.
+    let tail = TAIL.load(Ordering::Acquire);
+    let head = HEAD.load(Ordering::Acquire);
+    for i in 0..head.wrapping_sub(tail).min(16) {
+        if sampling(
+            SLOTS[tail.wrapping_add(i) as usize % 16]
+                .time
+                .load(Ordering::Relaxed),
+        ) {
+            failed();
+        }
+    }
     // Safe: a fixed NUL-terminated path; writer thread only, after sampling.
     unsafe {
         let fd = crate::sys::sceIoOpen(
@@ -165,29 +201,17 @@ pub fn save(now: u64) {
             return;
         }
         let mut failed = false;
-        for ring in [&GAME, &DISPLAY] {
-            loop {
-                let bytes = ring.pending();
-                if bytes.is_empty() {
-                    break;
-                }
-                let written =
-                    crate::sys::sceIoWrite(fd, bytes.as_ptr() as *const _, bytes.len() as u32);
-                if written <= 0 || written as usize > bytes.len() {
-                    failed = true;
-                    break;
-                }
-                ring.consume(written as usize);
-            }
-        }
-        let lost = GAME.dropped() + DISPLAY.dropped();
+        failed |= !drain(fd, &GAME);
+        failed |= !drain(fd, &STAGES);
+        failed |= !drain(fd, &DISPLAY);
+        let lost = GAME.dropped() as u64 + DISPLAY.dropped() as u64 + STAGES.dropped() as u64;
         if failed || lost != 0 || CLOCK_ERROR.load(Ordering::Relaxed) != 0 {
             // Deliberately rejected by ge-bench, even if preceding rows were readable.
             let error = b"gb1\terror\t0\t0\n";
-            write_all(fd, error);
+            failed |= !write_all(fd, error);
         } else {
             let end = b"gb1\tend\t0\t0\n";
-            write_all(fd, end);
+            failed |= !write_all(fd, end);
         }
         crate::sys::sceIoClose(fd);
         crate::user_log::line(format_args!(
@@ -196,5 +220,19 @@ pub fn save(now: u64) {
             lost,
             CLOCK_ERROR.load(Ordering::Relaxed)
         ));
+    }
+}
+
+unsafe fn drain<const N: usize>(fd: i32, ring: &LogRing<N>) -> bool {
+    loop {
+        let bytes = ring.pending();
+        if bytes.is_empty() {
+            return true;
+        }
+        let written = crate::sys::sceIoWrite(fd, bytes.as_ptr() as *const _, bytes.len() as u32);
+        if written <= 0 || written as usize > bytes.len() {
+            return false;
+        }
+        ring.consume(written as usize);
     }
 }

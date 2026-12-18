@@ -3,11 +3,37 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: [stable, '1.88.0']
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ matrix.rust }}
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --release --workspace --locked
+  native-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: mrfiskare/adrenaline-native-res
+          ref: 5c03e693327a610ec3e5d043643c4cb1ef32e53b
+          path: target/audit-native
+      - uses: dtolnay/rust-toolchain@nightly-2026-10-01
+        with:
+          components: rustfmt, clippy
+      - run: python3 tools/verify-software.py --native target/audit-native
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: software-acceptance
+          path: |
+            target/acceptance/
+            target/replay-audit/results.json
+            target/replay-audit/*-summary.tsv

@@ -17,10 +17,31 @@ cp "$GE_BENCH_ROOT/patches/bench_measure.rs" vita/src/bench_measure.rs
 The small glue diff and separate module are intentionally both required. Do not
 apply it to a concurrent working tree. Set up SDKs using NativeRes's existing
 `docker/Dockerfile` / `scripts/build.sh` instructions. Build once normally, and
-once passing `--features bench-measure` to the **existing plugin Cargo invocation**
-inside `scripts/build-plugin.sh`; retain its target, linker, PSP build and nightly
-settings. There is no substitute target invocation provided here. No firmware
-installation or hardware deployment has been performed by this project.
+once with `BENCH_MEASURE=1 sh scripts/build-plugin.sh`. The patch exposes that
+switch on the existing Cargo invocation, retaining target, linker, embedded PSP
+build and pinned nightly. Unset the variable for the off build.
+
+For installed SDKs, export `VITASDK`, `PSPDEV` and prepend their `bin` directories
+and `$HOME/.cargo/bin` to PATH. Set `NATIVERES_CARGO_HOME="$HOME/.cargo"` to reuse
+the existing cache. Older VitaSDK ld builds lack `--section-ordering-file`:
+apply `vitasdk-linker-compat.patch` in the disposable clone in that case. It uses
+GNU ld's augmenting `INSERT BEFORE .text` script for the same selected hot sections.
+This changes layout, not rendering or PSP code; use the same linker patch for A/B.
+
+Fully automated target verification from ge-bench root:
+
+```sh
+mkdir -p target
+git clone https://github.com/mrfiskare/adrenaline-native-res target/audit-native
+git -C target/audit-native checkout --detach 5c03e693327a610ec3e5d043643c4cb1ef32e53b
+python3 tools/verify-native.py target/audit-native
+```
+
+This applies both integration files, detects old ld, invokes upstream scripts twice,
+checks absent/present instrumentation symbols and zero unresolved ELF symbols, and
+preserves PRX, ELF and SUPRX for each mode in `target/native-builds/`, with hashes in
+`results.json`. Both target modes have passed. No firmware installation or hardware
+deployment is required for software acceptance.
 
 Feature off adds no recording calls/storage. Feature on records automatically
 once per process: 30 s warmup, 30 s sample, post-window export. Restart Adrenaline
@@ -29,7 +50,8 @@ old output before the next trial to avoid mistaking it for a fresh recording.
 The startup normally creates the containing NativeRes directory. Export failure
 is reported through the existing user/render log; no end marker means invalid data.
 
-Two capture/callback SPSC rings reuse NativeRes `LogRing`, not its racy render
+Three SPSC rings (256 KiB game, 512 KiB capture stages, 256 KiB display) reuse
+NativeRes `LogRing`, not its racy render
 text ring. The display thread publishes a bounded 16-slot FIFO of buffer identities
 **before** submitting (callback may run before submission returns). The callback
 validates identity and records after successful setbuf. A failed queue, unmatched
@@ -51,8 +73,10 @@ with simulated syscalls (not Vita ABI verification):
 cargo run -- patch-test "$NATIVERES_ROOT" all
 ```
 
-Five process-isolated scenarios exercise warmup exclusion, PSP wrap, native/repeat/
+Twelve process-isolated scenarios exercise warmup exclusion, PSP wrap, native/repeat/
 fallback classification, local latency, partial writes, ring overflow, clock reset,
-buffer mismatch and FIFO full. See [protocol](../docs/protocol.md) for what still
-needs SDK and physical Vita verification. This patch is a measurement path, not
+buffer mismatch, FIFO full, failed/late/reordered/missing callbacks, file-open/write
+failure and 1,800 sampled frames with all stages. Successful output passes the
+production importer, validator, Markdown and TSV summary; poisoned output fails.
+See [protocol](../docs/protocol.md) for deferred physical validation. This is a measurement path, not
 an optimization or a certified physical scanout profiler.

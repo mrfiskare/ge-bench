@@ -4,7 +4,9 @@
 
 A small, reproducible benchmark and regression toolkit that separates PSP game performance from secondary GXM rendering cost and finds the real critical path.
 
-**Status: Implemented host toolkit; physical Vita validation pending.** Std-only Rust library/CLI,
+**Measure first. Optimize what matters.**
+
+**Status: SOFTWARE COMPLETE — HARDWARE VALIDATION DEFERRED.** Std-only Rust library/CLI,
 repeatable NativeRes replay benchmarking, deterministic tests and CI, offline adapters, and an optional
 feature-gated NativeRes raw-measurement patch. No unfinished sibling interfaces are required.
 
@@ -33,7 +35,7 @@ The ecosystem draws PSP games at the Vita's native 960×544 with GXM, alongside 
 | Repository | Role | Status |
 |---|---|---|
 | [ge-gxm](https://github.com/mrfiskare/ge-gxm) | PSP GE → Vita GXM translation core | In development |
-| **ge-bench** (this repository) | Baselines, profiling and regression measurements | Host implementation verified; hardware pending |
+| **ge-bench** (this repository) | Baselines, profiling and regression measurements | Software verified; hardware deferred |
 | [adrenaline-native-res](https://github.com/mrfiskare/adrenaline-native-res) | Integration fork of NativeRes; the final product | Fork · integration planned |
 | [ge-capture](https://github.com/mrfiskare/ge-capture) | Low-overhead, faithful live GE capture and transport | Planned · scaffold only |
 | [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | Planned · scaffold only |
@@ -62,21 +64,34 @@ baseline. Capture CPU work, GPU submit/wait, game progress and native presentati
 Stages are never summed; missing is not zero. Nearest-rank percentiles and a documented slowest-1%-mean
 low apply only to raw cadence intervals, never to upstream batch averages.
 
+For one unattended acceptance session (Python 3, no Python packages):
+
+```sh
+python3 tools/verify-software.py
+# Also exercise the actual recorder and six generated workloads through pinned NativeRes:
+python3 tools/verify-software.py --native "$NATIVERES_ROOT"
+```
+
+Results are consolidated in `target/acceptance/results.json`, with per-check logs.
+See the [requirements matrix](docs/acceptance.md) and [optimization coverage](docs/optimization.md).
+
 ### Practical measurement paths
 
-- **Offline:** import NativeRes replay, capture, render-stat, diagnostic-label or optional live output;
+- **Offline:** import NativeRes replay, capture, render-stat, diagnostic-label, live, or ge-gxm CASE/SUITE output;
   validate metadata/clock/identity, produce Markdown comparisons and versioned TSV summaries.
 - **Repeatable replay:** `replay` drives an existing NativeRes binary with discarded warmup batches and
-  repeated sample batches. `fixture` uses upstream's dump writer to make an authorized, synthetic rectangle
-  input. `regression` delegates the existing NativeRes corpus test, with explicit missing-corpus skip.
+  repeated sample batches. `fixture` and `fixture-suite` use upstream's dump writer for synthetic geometry,
+  multiple lists and resource workloads. `regression` delegates the existing NativeRes corpus test.
 - **Live:** the [optional NativeRes patch](patches/README.md) records raw PSP flips and identity-paired
   display-setbuf callbacks, repeats/fallbacks and queue-to-callback latency in a finite 30-second window.
-  It buffers during measurement and exports afterward. No optimization changes are included.
+  It also records existing capture/copy/queue/recorder timings and copy bytes, buffers during measurement,
+  and exports afterward. No renderer behavior changes are included.
 
 Start with the [measurement protocol](docs/protocol.md), [source inventory](docs/sources.md),
 [schema](docs/schema.md), [adapters](docs/adapters.md) and [verification record](docs/verification.md).
-The patch module has a host simulation harness; its Vita cross-build, callback pairing, export,
-instrumentation overhead and physical display behavior still require SDK/hardware validation.
+The actual patch passes host export/import/report tests and enabled/disabled Vita/PSP builds.
+Physical scheduling, overhead, scanout and full-system performance are deferred to final NativeRes
+integration. No maintainer-operated device testing is required for standalone ge-bench development.
 
 ## Acceptance criteria
 

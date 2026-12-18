@@ -174,8 +174,8 @@ fn overlapping_stages_are_never_summed() {
 fn replay_parses_real_duration_format_without_inventing_percentiles() {
     let mut r = base();
     import_replay(&mut r,"        full:     125.3µs per frame, 2 copies (blocks + lines), 1 draws, 6 vertices (100 runs)\n              hashes deadbeef deadbeef\n").unwrap();
-    assert_eq!(r.records[0].value, Some(125.3));
-    assert_eq!(r.records[0].unit, "us");
+    assert_eq!(r.records[0].value, Some(0.1253));
+    assert_eq!(r.records[0].unit, "ms");
     assert!(!summarize(&r)
         .unwrap()
         .records
@@ -225,11 +225,19 @@ fn capture_adapter_preserves_local_durations() {
     let mut r = base();
     import_log(
         &mut r,
-        "frame=1 rec=1 dt=16.6ms cpu=123us run=150us copy=20us/2x draws=12 cmds=100 dropped=2",
+        "frame=1 rec=1 dt=16.6ms cpu=123us run=150us copy=20us/2x/1direct/4k stream=10waited/20busy draws=12 cmds=100 dropped=2",
         false,
     )
     .unwrap();
-    assert_eq!(r.records.len(), 5);
+    assert_eq!(r.records.len(), 11);
+    assert_eq!(
+        r.records
+            .iter()
+            .find(|r| r.name == "capture.run")
+            .unwrap()
+            .clock,
+        "vita-thread-cpu"
+    );
     assert!(r.records.iter().all(|r| r.kind != "event"));
 }
 #[test]
@@ -260,7 +268,7 @@ fn live_measurements_preserve_distinct_clock_domains() {
     r.meta.insert("boundary".into(), "display-setbuf".into());
     import_live(
         &mut r,
-        "noise\ngb1\tgame\t1\t1\ngb1\tnative\t50\t1\ngb1\trepeat\t60\t1\ngb1\tend\t0\t0\n",
+        "noise\ngb1\tgame\t1\t1\ngb1\tnative\t50\t1\ngb1\tqueue_latency\t2\t1\ngb1\trepeat\t60\t1\ngb1\tqueue_latency\t2\t1\ngb1\tend\t0\t0\n",
     )
     .unwrap();
     r.validate().unwrap();
@@ -338,4 +346,198 @@ fn invalid_counter_overflow_cannot_escape_as_a_report() {
         ));
     }
     assert!(summarize(&r).is_err());
+}
+
+#[test]
+fn replay_units_are_normalized_and_provenance_enforced() {
+    let mut r = base();
+    import_replay(
+        &mut r,
+        "full: 999us per frame, 1 draws (10 runs)\nfull: 1.001ms per frame, 1 draws (10 runs)",
+    )
+    .unwrap();
+    assert_eq!(r.records[0].unit, r.records[1].unit);
+    let summary = summarize(&r).unwrap();
+    assert_eq!(
+        summary
+            .records
+            .iter()
+            .find(|r| r.name.ends_with(".mean"))
+            .unwrap()
+            .value,
+        Some(1.)
+    );
+    r.meta.insert("platform".into(), "vita3k".into());
+    assert!(import_replay(&mut r, "full: 1ms per frame, x (10 runs)").is_err());
+}
+
+#[test]
+fn disabled_vertex_timers_are_missing_and_compound_fields_fail_closed() {
+    let mut r = base();
+    import_log(
+        &mut r,
+        "frames=1 convert=0us indices=0us evictions=2 pool_waits=3",
+        true,
+    )
+    .unwrap();
+    assert!(r
+        .records
+        .iter()
+        .filter(|r| r.kind == "aggregate")
+        .all(|r| r.value.is_none()));
+    r.meta.insert("drawtiming".into(), "on".into());
+    r.records.clear();
+    import_log(&mut r, "frames=1 convert=0us", true).unwrap();
+    assert_eq!(r.records.last().unwrap().value, Some(0.));
+    assert!(import_log(&mut r, "frame=1 copy=20us/2x", false).is_err());
+    r.records.clear();
+    import_log(&mut r, "frames=0 avg_total=0us convert=0us", true).unwrap();
+    assert!(r
+        .records
+        .iter()
+        .filter(|r| r.kind == "aggregate")
+        .all(|r| r.value.is_none()));
+}
+
+#[test]
+fn live_rejects_versions_missing_or_unpaired_latencies_and_late_data() {
+    for text in [
+        "gb2\tgame\t1\t1\ngb1\tend\t0\t0\n",
+        "gb1\tnative\t10\t1\ngb1\tend\t0\t0\n",
+        "gb1\tqueue_latency\t2\t1\ngb1\tend\t0\t0\n",
+        "gb1\tgame\t1\t1\ngb1\tend\t0\t0\ngb1\tgame\t2\t2\n",
+    ] {
+        let mut r = base();
+        r.meta.insert("boundary".into(), "display-setbuf".into());
+        assert!(import_live(&mut r, text).is_err());
+    }
+}
+
+#[test]
+fn ge_gxm_actual_case_grammar_retains_readback_boundary() {
+    let mut r = base();
+    r.meta.insert("boundary".into(), "render-readback".into());
+    let text = "START\nCASE 1 rectangle scale=2 pixels=522240 mismatches=0 rc=0 fault=00000000 first=0,0:000000/000000 iterations=4 elapsed_us=8000\nSUITE cases=1 failed=0\nSTOP rc=0\nDONE rc=0 cleanup=0\n";
+    import_ge_gxm(&mut r, text).unwrap();
+    assert_eq!(r.records[0].value, Some(2.));
+    assert!(import_ge_gxm(
+        &mut r.clone(),
+        &text.replace("iterations=4", "iterations=8")
+    )
+    .is_err());
+    assert!(!summarize(&r)
+        .unwrap()
+        .records
+        .iter()
+        .any(|r| r.name.ends_with("p99")));
+    for bad in [
+        text.replace("iterations=4", "iterations=0"),
+        text.replace("mismatches=0", "mismatches=1"),
+        text.replace("cases=1", "cases=2"),
+        text.replace("SUITE cases=1 failed=0", ""),
+    ] {
+        assert!(import_ge_gxm(&mut r.clone(), &bad).is_err());
+    }
+}
+
+#[test]
+fn future_producers_roundtrip_all_optimization_categories() {
+    let mut r = base();
+    for (name, kind, unit) in [
+        ("capture.traversal", "duration", "us"),
+        ("copy.transferred", "counter", "bytes"),
+        ("queue.wait", "duration", "us"),
+        ("texture.decode", "duration", "us"),
+        ("texture.upload", "duration", "us"),
+        ("cache.hits", "counter", "count"),
+        ("cache.misses", "counter", "count"),
+        ("cache.evictions", "counter", "count"),
+        ("memory.allocations", "counter", "count"),
+        ("memory.resident", "aggregate", "bytes"),
+        ("command.interpret", "duration", "cycles"),
+        ("vertex.process", "duration", "us"),
+        ("shader.compile", "duration", "us"),
+        ("draw.submit", "duration", "us"),
+        ("gpu.wait", "duration", "us"),
+        ("present.dropped_observed", "counter", "count"),
+    ] {
+        r.records.push(Record::new(
+            kind,
+            name,
+            Some(10.),
+            unit,
+            "producer-local",
+            "worker",
+            "1",
+        ));
+    }
+    assert_eq!(Run::parse(&r.encode()).unwrap(), r);
+    compatible(&r, &r).unwrap();
+    assert!(markdown(&r, Some(&r))
+        .unwrap()
+        .contains("present.dropped_observed.total"));
+    let mut bad = r.clone();
+    bad.records.push(Record::new(
+        "aggregate",
+        "capture.traversal",
+        Some(10.),
+        "us",
+        "producer-local",
+        "worker",
+        "1",
+    ));
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn wide_comparison_keeps_all_metrics_and_deterministic_order() {
+    let mut r = base();
+    for i in 0..10000 {
+        r.records.push(Record::new(
+            "counter",
+            &format!("metric{i:05}"),
+            Some(1.),
+            "count",
+            "host",
+            "worker",
+            "-",
+        ));
+    }
+    let report = markdown(&r, Some(&r)).unwrap();
+    assert_eq!(report.matches("+0.00%").count(), 10000);
+    assert!(report.find("metric00000").unwrap() < report.find("metric09999").unwrap());
+}
+
+#[test]
+fn traversal_and_resource_snapshots_keep_their_units_and_aggregation() {
+    let mut r = base();
+    import_log(&mut r, "frame=1 walk=1.2/0.3/0.4ms", false).unwrap();
+    assert_eq!(r.records[0].name, "capture.walk");
+    assert_eq!(r.records[0].value, Some(1.2));
+    assert_eq!(r.records[0].unit, "ms");
+    import_log(
+        &mut r,
+        "frames=1 heap_allocations=100 heap_peak=4096 fragment_kept=5 gxm_draws_per_frame=8",
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        r.records
+            .iter()
+            .find(|r| r.name == "render.heap_peak")
+            .unwrap()
+            .unit,
+        "bytes"
+    );
+    assert_eq!(
+        r.records
+            .iter()
+            .find(|r| r.name == "render.heap_allocations")
+            .unwrap()
+            .kind,
+        "aggregate"
+    );
+    assert!(markdown(&r, None)
+        .unwrap()
+        .contains("render.fragment_kept.mean"));
 }

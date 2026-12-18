@@ -12,6 +12,7 @@ cargo run -- import capture metadata.tsv capture.log run.tsv
 cargo run -- import render metadata.tsv render.log run.tsv
 cargo run -- import diagnostics metadata.tsv label.txt run.tsv
 cargo run -- import live metadata.tsv bench.tsv run.tsv
+cargo run -- import ge-gxm metadata.tsv conformance.log run.tsv
 cargo run -- validate run.tsv
 cargo run -- report run.tsv
 cargo run -- summary run.tsv
@@ -26,26 +27,41 @@ fail; unrelated log lines and unsupported extended counters are ignored.
 | Adapter | Actual supported fields | Interpretation |
 |---|---|---|
 | replay | `walk/stats/produce/full: <Duration> per frame, ... (<N> runs)` | Batch mean in ns/µs/us/ms/s; retains runs. No presentation percentiles. |
-| capture | `frame=... cpu=...us run=...us draws=... verts=... cmds=... dropped=...` | Local capture CPU/thread times and workload counts; not presented-frame intervals. |
+| capture | `cpu`, `run`, compound `copy`, `stream`, `walk`, `free`, `ours`, `draws`, `verts`, `cmds`, `dropped` | Process elapsed vs thread CPU clocks separated; compound copy KiB converted to bytes; dropped means capture-event loss, not display drops. |
 | render | `frames`, `fallback_frames`, `cpu_frames`, `moved_on_frames`, `avg_total`, `avg_textures`, `avg_decode`, `begin`, `loop`, `convert`, `indices`, `end`, `gpu` | Read-and-reset aggregate windows. `gpu` becomes finish-wait; missing unless metadata explicitly provides `gpu_measure=1` or `2`. |
 | diagnostics | Three `GAME/DRAWN/LOW`, `HELD/SKIP/GAP`, `CPU/MAX/SWAP` lines | Quantized, rounded label observations. `label.legacy_low` is preserved, not redefined as ge-bench's low. Manual transcription is supported; OCR is not supplied. |
 | live | Optional patch `gb1` records, terminated by `gb1<TAB>end<TAB>0<TAB>0` | Raw game and display-setbuf events, plus local queue-to-setbuf durations. Missing terminator, overflow or pairing/clock errors fail. |
+| ge-gxm | `CASE ... scale=... mismatches=... rc=... iterations=... elapsed_us=...`, `SUITE cases=... failed=...` | Pinned public app grammar; selects metadata resolution, requires complete successful suite, keeps render/sync/readback batch means. |
+
+Replay Duration values normalize to milliseconds, so crossing a printed unit threshold
+cannot split one metric into two groups or invalidate an otherwise equivalent comparison.
 
 The render adapter assumes complete independent report windows: do not concatenate
 repeated polls of the same snapshot. `convert`/`indices` may be disabled upstream;
-their printed zero is not proof of no work. Preserve `drawtiming` in settings, or
-replace unavailable values with `-` before interpreting them. `cpu_frames` is a
+their printed zero is not proof of no work. Set metadata `drawtiming=on` only when
+enabled; otherwise convert/indices import as missing. `cpu_frames` is a
 classification counter; do not add it to `fallback_frames` as a disjoint total.
+All timings in a zero-frame render window are missing. ge-gxm comparisons retain
+per-case iteration counts in metadata and reject differing batch sizes or duplicate cases.
 `hashed_kb_per_frame`, `texture_kb` and `arena_kb` are imported as aggregate byte
 observations (×1024), retaining the upstream KiB quantization. They are not summed
 as cumulative allocation deltas. Means of upstream window averages remain means
 of those observations, not reconstructed frame-weighted distributions.
+
+Additional supported render fields: lookup/tex_begin/tex_hash/palette/avg_refresh
+durations; free_user_kb/free_cdram_kb/pool_kb byte gauges; decodes/refreshes/evictions/
+target_evictions/create_failures/pool_waits/reserve_failures deltas; draws_per_frame,
+gxm_draws_per_frame, tex_finds/tex_scans, vertex_reserves/fragment_reserves/
+fragment_kept/vertex_reserves_saved averages; heap_allocations/heap_failed/
+heap_bad_frees cumulative snapshots and heap_peak bytes. Snapshots are never summed.
 
 Live format (no private paths or memory addresses):
 
 ```text
 gb1<TAB>game|native|repeat|fallback<TAB>timestamp_us<TAB>frame_id
 gb1<TAB>queue_latency<TAB>duration_us<TAB>frame_id
+gb1<TAB>capture_cpu|capture_run|capture_copy|stream_wait|recorder_busy<TAB>duration_us<TAB>frame_id
+gb1<TAB>copy_bytes<TAB>bytes<TAB>frame_id
 gb1<TAB>end<TAB>0<TAB>0
 ```
 
@@ -54,6 +70,8 @@ The live adapter requires `boundary=display-setbuf` for the supplied patch. `gam
 is queue-call entry to successful display-buffer callback return, not input-to-photon
 or game-flip latency. No cross-processor subtraction is performed. A different
 boundary template is rejected rather than relabelling the observation.
+Every display event must be immediately paired with its queue_latency row of the
+same ID; orphan, missing and malformed pairs fail. Unknown gb versions fail.
 
 Phase sampling and PMU cycle profiles have no verified public text exporter in the
 inspected NativeRes fork. They are inventoried, not assigned an invented format.
@@ -61,10 +79,10 @@ An extension can emit `aggregate` rows in `count` or `cycles` with per-core/thre
 clock names. Retain calibration and dropped-reading counts; never equate phase
 sample counts with exact durations.
 
-## Future ge-gxm adapter: intentionally minimal
+## Producer extension contract
 
-No ge-gxm files were read for interface design, linked, built or modified. Its
-unfinished harness and result formats are not assumed. After its interfaces settle:
+The public ge-gxm CASE/SUITE adapter above needs no ge-gxm checkout. For additional
+metrics, ge-gxm and future capture/cache/fast/present implementations use schema v1:
 
 1. Keep using its own corpus runner; convert its result output to schema v1.
 2. Provide run metadata once, then emit duration/counter/event rows as available.
@@ -73,8 +91,8 @@ unfinished harness and result formats are not assumed. After its interfaces sett
    timing, with a real clock domain. Do not equate these measurements.
 4. Emit presentation events only with stable frame identity, native/fallback status,
    an identified boundary and loss detection. Missing metrics remain missing.
-5. Test the adapter against a small synthetic example and reject unsupported format
-   versions. The existing ge-bench library `Run`/`Record` is sufficient; no trait,
+5. `future_producers_roundtrip_all_optimization_categories` tests this contract across
+   all optimization categories and rejects mixed metric semantics. `Run`/`Record` suffices; no trait,
    FFI ABI, callbacks or SDK types need to be standardized.
 
 PPSSPP `.ppdmp` is not a telemetry format and is not a NativeRes dump. Use PPSSPP's

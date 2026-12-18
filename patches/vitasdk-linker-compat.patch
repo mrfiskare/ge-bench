@@ -1,0 +1,21 @@
+diff --git a/scripts/build-plugin.sh b/scripts/build-plugin.sh
+--- a/scripts/build-plugin.sh
++++ b/scripts/build-plugin.sh
+@@ -44,4 +44,4 @@
+ arm-vita-eabi-gcc -Wl,-q -nostartfiles -nostdlib \
+   -Wl,-u,module_start -Wl,-u,module_stop -Wl,-e,module_start -Wl,-z,noexecstack \
+-  -Wl,--section-ordering-file="$OUT/hot-order.ld" \
++  -Wl,-T,"$OUT/hot-order.ld" \
+   -Wl,--defsym,__sce_headroom=0x2000 \
+diff --git a/scripts/hot-order.py b/scripts/hot-order.py
+--- a/scripts/hot-order.py
++++ b/scripts/hot-order.py
+@@ -88,6 +88,6 @@
+         file.write("/* Written by scripts/hot-order.py: the capture thread's per-batch code first. */\n")
+-        file.write(".text : {\n")
++        file.write("SECTIONS { .text.hot : {\n")
+         for section in placed:
+             file.write(f"  *({section})\n")
+-        file.write("}\n")
++        file.write("} } INSERT BEFORE .text;\n")
+     print(f"hot-order: {len(placed)} sections first in .text", file=sys.stderr)

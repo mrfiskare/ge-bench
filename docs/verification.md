@@ -1,109 +1,163 @@
-# Verification record
+# Acceptance verification record
 
-## Revisions and toolchain
+**SOFTWARE COMPLETE — HARDWARE VALIDATION DEFERRED.** This supersedes the initial
+completion claims at `ebad4fcddfefc8eec11979bdc6aa00398b060019`. The commit containing
+this record identifies the audited implementation; publication/CI evidence for
+that exact SHA is reported in the final completion message and GitHub Actions.
+See the [complete requirements matrix](acceptance.md) and [coverage matrix](optimization.md).
 
-Implementation started from ge-bench `127b070011ad8619a85260731cc1fae162851a85`.
-The implementation revision is the commit containing this record; use `git rev-parse
-HEAD` rather than a self-referential embedded SHA.
+## Revisions and environment
 
-| Input | Revision / status |
+| Input | Revision / actual use |
 |---|---|
-| NativeRes fork | `5c03e693327a610ec3e5d043643c4cb1ef32e53b`, clean read-only checkout |
-| NativeRes reference/upstream | `8d19c9562686d58da42218077b401f1b6f23050e`, clean read-only checkout |
-| PPSSPP | `de655576d26d54aa77f820d5640f9a13cd5d3197`, source inspection |
-| PPSSPP-framedumps | Remote HEAD `e94a1c214cbda54ec8c9cb8d8a35734239760030`; local incomplete clone, no dumps/HEAD |
-| ge-gxm | Not used, inspected for interfaces, linked, built or modified |
+| NativeRes fork | `5c03e693327a610ec3e5d043643c4cb1ef32e53b`; isolated clone, patch, host replay and real targets |
+| NativeRes upstream reference | `8d19c9562686d58da42218077b401f1b6f23050e`; original source inventory |
+| ge-gxm public source | `f604b2dc19e31295931fec64c4b967ff179b4692`; public CASE/SUITE grammar and tooling inspected, never a build/runtime dependency |
+| PPSSPP | `de655576d26d54aa77f820d5640f9a13cd5d3197`; isolated headless build and original runner |
+| PPSSPP CI corpus | `1e75daa95397a0fded0f9df568688f4202aaa7a0`; 52 cases |
+| PPSSPP-framedumps | `e94a1c214cbda54ec8c9cb8d8a35734239760030`; separately acquired one lighting dump + PSP reference |
 
-Host execution: Ubuntu under WSL2, x86_64; CPU clocks/governor uncontrolled and
-not measured. Rust `1.101.0-nightly (21b707e3f 2026-09-30)`, Cargo
-`1.101.0-nightly (f3865b2a4 2026-09-29)`, toolchain `nightly-2026-10-01`.
-Git `2.47.1.windows.2`. rustfmt/clippy components were installed for that toolchain;
-no toolchain default, reference source, global Git config or sibling was changed.
-Package minimum Rust is 1.88; stable is the added CI configuration, not a locally
-verified second toolchain.
+Host: Ubuntu WSL2 x86_64, uncontrolled/unmeasured clocks; Rust
+`1.101.0-nightly (21b707e3f 2026-09-30)`, Cargo `1.101.0-nightly`, pinned
+`nightly-2026-10-01`. VitaSDK GCC 10.3.0 and PSP GCC 15.2.0 were already installed
+outside PATH. Rust source/rustfmt/clippy were present. No SDK installation or global
+configuration change was needed. No Docker executable was found; native installed
+SDKs suffice. Default host package minimum remains Rust 1.88 (also a CI matrix entry).
 
-Commands below use `NATIVERES_ROOT` for the inspected checkout and `GE_BENCH_ROOT`
-for this checkout, deliberately excluding machine-specific absolute paths. Host
-commands run at ge-bench root unless a different directory is stated.
+## Commands and observed results
 
-## Automated and integration checks
+Commands below use Linux/WSL shell syntax, from ge-bench root except noted.
+`NATIVERES_ROOT=target/audit-native` refers only to the disposable pinned clone.
 
-| Status | Command | Actual result |
+| Status | Command | Observation |
 |---|---|---|
-| PASS | `cargo fmt --all -- --check` | Owned Cargo package formatted |
-| PASS | `cargo test --workspace --locked` | **28 passed**, 0 failed: 24 measurement tests + 4 CLI tests; 0 doc tests |
+| PASS | Initial `cargo test --workspace --locked` at ebad4fc | 28 tests: 24 measurement + 4 CLI |
+| PASS | `cargo fmt --all -- --check` | Owned crate formatted |
+| PASS | `rustfmt --edition 2021 --check patches/bench_measure.rs tools/native_fixture.rs` | Optional Rust sources formatted |
+| PASS | `rustfmt --edition 2021 --config skip_children=true --check tools/patch_harness.rs` | Harness formatted |
 | PASS | `cargo clippy --workspace --all-targets --locked -- -D warnings` | No owned warnings |
-| PASS | `rustfmt --edition 2021 --check patches/bench_measure.rs tools/native_fixture.rs` | Optional module/generator formatting |
-| PASS | `rustfmt --edition 2021 --config skip_children=true --check tools/patch_harness.rs` | Harness formatting; module is copied into its temporary crate at execution |
-| PASS | `git -C "$NATIVERES_ROOT" apply --check "$GE_BENCH_ROOT/patches/nativeres-measure.patch"` | Glue diff applies to pinned target; reference not modified |
-| PASS | `cargo run -- patch-test "$NATIVERES_ROOT" all` | **5 scenarios passed**, actual module + upstream ring/formatter, simulated syscalls |
-| PASS | `RUST_MIN_STACK=16777216 CARGO_TARGET_DIR="$GE_BENCH_ROOT/target/nativeres" cargo test --manifest-path "$NATIVERES_ROOT/Cargo.toml" -p nativeres-core --quiet` | **819 passed, 1 ignored**, 0 failed; 3 pre-existing unused-mut warnings |
-| PASS | `CARGO_TARGET_DIR="$GE_BENCH_ROOT/target/nativeres" cargo build --release --manifest-path "$NATIVERES_ROOT/Cargo.toml" -p nativeres-replay` | Real NativeRes release executable built |
-| PASS | `cargo run -- fixture "$NATIVERES_ROOT" target/rectangle.bin` | Upstream snapshot/dump writer generated a synthetic input |
-| PASS | `ge-bench replay target/host-meta.tsv target/nativeres/release/replay target/rectangle.bin full 2 10 10000 target/run-a.tsv` | 10 sampled batches after 2 warmup batches |
-| PASS | Same replay command with `target/run-b.tsv` output | Independent repeat, identical build/settings |
-| PASS | `ge-bench report target/run-a.tsv target/run-b.tsv` | Real supported replay output imported and compared |
-| PASS | `cargo run -- summary target/run-a.tsv` | Real measured input produces versioned machine-readable summary |
-| PASS | `cargo run -- validate examples/device-meta.tsv` | Example metadata parses; values still must be replaced with actual run conditions |
-| PASS (skip semantics) | CLI regression test with NATIVERES_TESTS unset | Explicit SKIP; no corpus validation claim |
-| SKIP (upstream passes) | `RUST_MIN_STACK=16777216 CARGO_TARGET_DIR="$GE_BENCH_ROOT/target/nativeres" cargo test --release --manifest-path "$NATIVERES_ROOT/Cargo.toml" -p nativeres-replay --test regression -- --nocapture` | Upstream reports 1 passed **but explicitly says no frame dumps / nothing to replay**. Corpus unvalidated. |
-| NOT RUN | PPSSPP framedump playback/corpus regression | No available checked-out corpus or built playback executable |
-| NOT RUN | Vita/PSP target cross-build, feature on/off | No arm-vita-eabi compiler, Vita tools or Docker available in execution environment |
-| NOT RUN | Vita3K smoke | No configured emulator/device session |
-| NOT RUN | Physical Vita runs, clock calibration, overhead/latency | No attached physical Vita |
+| PASS | `cargo test --workspace --locked` | 36 tests: 31 measurement + 5 CLI; zero failures |
+| PASS | `cargo test --release --workspace --locked` | Same 36 pass |
+| PASS | `cargo run -- report examples/synthetic.tsv` | Golden synthetic Markdown |
+| PASS | `cargo run -- report examples/synthetic.tsv examples/synthetic.tsv` | Compatible comparison |
+| PASS | `cargo run -- summary examples/synthetic.tsv` | Versioned machine-readable summary |
+| PASS | `cargo run -- patch-test target/audit-native all` | 12 process-isolated actual recorder→import→validate→report scenarios |
+| PASS | `RUST_MIN_STACK=16777216 CARGO_TARGET_DIR="$PWD/target/nativeres" cargo test --manifest-path target/audit-native/Cargo.toml -p nativeres-core --quiet` | 819 pass, 1 upstream ignored; 3 pre-existing unused-mut warnings |
+| PASS | `python3 tools/verify-replay.py target/audit-native` | 6 generated workloads × 4 modes × independent A/B; upstream CPU/raw six-scene regression |
+| PASS | `python3 tools/verify-native.py target/audit-native` | Patch applies; actual PSP/Vita builds off/on; artifacts and linkage verified |
+| PASS | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated 12-group session, JSON statuses and logs |
+| PASS | `PPSSPP_HEADLESS="$PPSSPP/build/PPSSPPHeadless" python3 frametests.py frametests/frametests.json --jobs 4` in disposable PPSSPP | 52 tests, 0 failures, 0 errors, 0 new references |
+| PASS | Same upstream script with `target/audit-corpus/verify.json --jobs 1` | 1 acquired lighting case vs PSP suffix reference, 0 failures/errors/new references |
+| DEFERRED | Physical Vita rates, overhead, scanout and latency | Explicit final-integration evidence gate; no maintainer work required now |
+| UNSUPPORTED | NativeRes under available Vita3K | SceCompatStart/ReadShared32/LCDCSync are unimplemented; no ScePspemu path to execute this plugin |
 
-Public GitHub origin and the account's numeric noreply identity were verified.
-Git credential-manager push dry-run succeeded even though the separate GitHub CLI
-has no stored authentication. Scoped outgoing text was scanned for secrets,
-private/personal paths, email addresses, private keys and machine identifiers;
-no matches were found. Raw timing artifacts and generated dumps remain ignored.
-`git diff --check` and clean read-only-reference status checks passed. No release,
-tag, firmware installation or ge-gxm modification is part of this delivery.
+The host tests exercise all six CLI adapters with faithful synthetic records and
+malformed inputs, roundtrip outputs, future producer records, clock/identity
+validation, raw/aggregate distinctions and golden reports. The recorder tests
+execute the **real module**, upstream `LogRing` and formatter with deterministic
+platform calls. They include wrap, warmup/end exclusion, repeated/reused buffers,
+fallbacks, failure/reordering/missing callbacks, overflow/full FIFO, partial/failed
+I/O, and 1,800 sampled frames with all stage fields. Successful exports feed the
+production parser/reporter; failures must be rejected. This is not hardware evidence.
 
-The first NativeRes core invocation, outside its checkout, failed with a test
-stack overflow because its local `.cargo/config.toml` was not picked up. The
-documented explicit `RUST_MIN_STACK` rerun above passed. Initial formatting/clippy
-issues were corrected before final checks; no failed check was relabelled success.
-No pre-existing ge-bench automated tests existed at the scaffold revision.
+## Target integration
 
-## Real host execution on a synthetic workload
+The initial build exposed the installed Vita ld's missing `--section-ordering-file`.
+`patches/vitasdk-linker-compat.patch` preserves the selected hot-section ordering
+using GNU ld's augmenting script syntax. The verification helper applies it only
+when needed, in the disposable clone, to **both** variants. Upstream's PSP relocation,
+panic-path and module-info checks still run, followed by vita-elf-create and
+vita-make-fself. The same pinned nightly and upstream `scripts/build-plugin.sh`
+are used. New `BENCH_MEASURE=1` enables the optional Cargo feature reproducibly.
 
-These are **measured host times on a synthetic single-rectangle input**, not game
-performance, stock Adrenaline results, GPU execution, native presentation, or Vita
-performance. No NativeRes optimization was made between A and B. Small differences
-show repeat-run noise and upstream's rounded Duration output, not an improvement.
-
-Conditions: NativeRes revision above, upstream release profile (`opt-level=2`, LTO),
-instrument feature compiled in by replay, cycle masks/experiment disabled; fresh
-process per batch; 2 discarded batches, 10 sample batches of 10,000 iterations each.
-No rendering to a physical framebuffer occurs in this capture benchmark; 960×544
-is the target configuration metadata. CPU/GPU/bus MHz and firmware are not applicable
-or not measured on this host. Instrumentation overhead is **unmeasured**.
-
-| Observation | A | B |
+| Artifact | Off | On |
 |---|---:|---:|
-| Mean of 10 upstream batch means | 0.002150 ms (2.150 µs) | 0.002090 ms (2.090 µs) |
-| Worst upstream batch mean | 0.003200 ms | 0.002200 ms |
-| Actual warmup wall window | 79 ms | 69 ms |
-| Actual sampling wall window including process startup | 363 ms | 353 ms |
+| Embedded PSP `nativeres.prx` | 27,886 bytes | 27,886 bytes, identical SHA-256 |
+| Vita `adrenaline-native-res.suprx` | 802,146 bytes | 805,691 bytes |
+| Vita linked `nativeres.elf` | 2,116,348 bytes | 2,120,800 bytes |
+| Unresolved ELF symbols | 0 | 0 |
+| `bench_measure` module symbols | Absent | Present |
 
-Mean difference B−A: −0.000060 ms (−2.79%), **same-build noise**, not an optimization
-claim. No p50/p95/p99 or 1% low is fabricated from these batch averages. Authorized
-game-scene baselines and physical Vita metrics remain unavailable.
+PRX SHA-256 in both variants:
+`3f22f5dc15e5a0ff9ac7b74d58a6a0bfa43c9605ebb4efcffe6f75504f6d87ba`.
+SUPRX off: `0967cebf9419069b522ea6a2b8830c4bf5c2aa701d40bd0e8ca3e0f9f36e120b`;
+on: `799442964ef766b074110b01fbd1a6abb9b8019010afb22f50d0bc57fc3612d9`.
+Local `target/native-builds/results.json` retains all hashes. Binaries are ignored,
+not published. Feature-on reserves 1 MiB of bounded rings; it allocates no heap
+objects and does no storage I/O during sampling. Device CPU overhead is unmeasured.
 
-Generated input SHA-256 (`sha256sum target/rectangle.bin`):
-`bb73d0ff40eb1a4b87d027194ee03d9e0fe1a0f1947b4c5d8bbcfae374500b36`.
+## Replay and corpus boundaries
 
-## Remaining verification
+Six generated workloads: rectangle, two lists, textured rectangle, eight draws
+reusing one texture, eight draws alternating two resources, and 256 textured draws.
+All use NativeRes's snapshot/dump writer and existing replay. The generator now
+sets framebuffer/scissor state; resulting images are nonempty. Expected description
+hashes and diff values are committed in `tests/fixtures/expected*.txt`. The synthetic
+black reference is only a deterministic diff baseline, not a PSP image oracle.
+CPU and `--raw --twice` paths both pass; no private-game NativeRes corpus is claimed.
 
-Use the exact build/application steps in `patches/README.md` and the physical
-hardware checklist in `docs/protocol.md`. Particularly verify callback serialization,
-buffer/ID pairing and setbuf-to-visible-image correspondence, native/fallback
-classification, export success, event-ring loss rejection, fixed clocks, ABBA
-instrumentation overhead, worst scenes and genuine stock comparison. The host
-patch harness cannot validate Vita ABI, imports, scheduling behavior or scanout.
+Each benchmark: 2 discarded process-isolated batches, 5 sample batches, 1,000
+upstream iterations/batch; modes walk/stats/produce/full. Replay removes experiment,
+cycles, lights and texgen environment overrides. Input SHA-256, producer revision,
+mode and actual wall windows are recorded. Batch averages never yield game/native
+frametime percentiles. Representative full-mode A observations on this host:
 
-Stage samples and calibration counters can be emitted through the documented
-schema, but no public NativeRes liveprofile/livecycles command implementation was
-found. Device profile activation beyond the finite patch requires a real development
-extension; no fictional exporter or GPU timestamp interface is claimed.
+| Workload | Mean batch mean | Worst batch mean | Warmup / sample wall window |
+|---|---:|---:|---:|
+| Rectangle | 0.00428 ms | 0.00440 ms | 39 / 104 ms |
+| 256 textured draws | 0.04556 ms | 0.04860 ms | 123 / 309 ms |
+
+These are real host observations on synthetic inputs, with uncontrolled clocks,
+not Vita frame rates or an optimization claim. Reruns vary; machine-readable outputs
+are generated locally. Instrumentation overhead and genuine stock comparisons are absent.
+
+PPSSPP was built in an isolated clone using CMake HEADLESS/HEADLESS_CROSS,
+NO_OPENGL, USING_X11_VULKAN=OFF, bundled PNG/zstd, USE_FFMPEG=OFF and USE_DISCORD=OFF.
+The Linux ANY_GL config was gated on `!defined(NO_OPENGL)` in that clone only.
+Existing local submodule objects were reused; no reference checkout was edited.
+The large framedump repository was fetched partially, acquiring only one selected
+dump/reference pair. The first custom config omitted compare-suffix and generated
+a new reference: that run was **not** counted as validation. The corrected `psp`
+suffix comparison passed with zero new references. No assets are redistributed.
+
+## Measured host implementation improvement
+
+`markdown` now indexes B's summary in a BTreeMap instead of rescanning every B row
+for every A row: lookup complexity changes from quadratic to logarithmic per row.
+A 10,000-counter comparison is covered by a deterministic correctness test.
+Release CLI comparison against ebad4fc, same generated input, stdout discarded,
+one warmup plus five measured process runs on the same uncontrolled WSL host:
+
+| Version | Wall times (ms) | Median |
+|---|---|---:|
+| ebad4fc | 153.807, 152.406, 155.769, 165.009, 160.495 | 155.769 ms |
+| Audited implementation | 55.347, 55.828, 55.803, 55.712, 55.881 | 55.803 ms |
+
+Median reduction: 99.966 ms (64.2%) for this **host report-generation workload**.
+This does not imply a NativeRes/device speedup. Additional map storage trades memory
+for fewer comparisons; no allocation reduction is claimed for the report generator.
+
+## Hotfixes and publication hygiene
+
+- Fixed replay-unit changes splitting a metric; normalized to ms and checked returned run count.
+- Separated capture thread CPU time from process elapsed time; disabled vertex timers are missing.
+- Rejected mixed metric units/kinds and incomplete/orphaned live latency pairs/versions.
+- Added observable capture/copy/queue/recorder data and upstream resource snapshots without
+  inventing GPU timestamps, utilization, cache ratios or drop counts.
+- Added real ge-gxm CASE/SUITE adapter with completeness/failure, identity/scale and
+  matching-iteration checks; empty render windows no longer imply zero measured work.
+- Detected missing in-window callbacks and I/O failure; tested export through production analysis.
+- Fixed relative NATIVERES_TESTS resolution before delegating upstream regression.
+- Added generated multi-workload replay and valid framebuffer state, accepted synthetic baselines,
+  actual target build automation, indexed comparison and CI integration coverage.
+
+Verified public origin: `https://github.com/mrfiskare/ge-bench`; account ID 33120356.
+Author/committer: `mrfiskare <33120356+mrfiskare@users.noreply.github.com>`.
+The existing credential helper authorizes GitHub operations in memory; no token is
+written or printed. Only scoped source/docs/test files are staged. Original NativeRes,
+PPSSPP and other reference checkouts remain untouched. No release, tag, firmware,
+device operation, personal logs or third-party dump is part of delivery.
+
+Fresh-checkout and exact final remote/CI results accompany the final commit report.
+The Actions workflow checks stable/minimum Rust plus pinned NativeRes replay and
+actual recorder tests; target builds remain a separately verified SDK gate.

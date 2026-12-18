@@ -1,5 +1,28 @@
 # Repeatable measurement protocol
 
+**Standalone acceptance is software-only. Physical measurements are deferred to
+the final optimized NativeRes integration milestone.** No maintainer installation,
+game launch, log collection, transfer or manual benchmark is requested during
+ge-bench development. The later lab procedure below documents measurement boundaries;
+it is not a prerequisite for using or completing this toolkit.
+
+## Consolidated unattended software session
+
+```sh
+python3 tools/verify-software.py --native "$NATIVERES_ROOT"
+# With installed SDKs and the disposable clone described in patches/README.md:
+python3 tools/verify-software.py --native target/audit-native --targets
+```
+
+The session performs formatting, debug/release tests, lint, executable examples,
+actual instrumentation export/import/report tests, six generated workloads in all
+four replay modes, and upstream CPU/raw corpus regression. `--targets` additionally
+cross-builds PSP/Vita with instrumentation off/on. `target/acceptance/results.json`
+contains per-check status, exit code and elapsed host seconds; associated logs,
+`target/replay-audit/results.json` and `target/native-builds/results.json` retain
+workload identities and artifact hashes for automated consumers. An absent optional
+input is not a passed corpus/target gate. Default `cargo test` needs none of them.
+
 ## Host replay baseline (usable without any sibling's unfinished work)
 
 Set `NATIVERES_ROOT` to a clean NativeRes checkout at the recorded revision. All
@@ -15,6 +38,8 @@ cargo build --release --manifest-path "$NATIVERES_ROOT/Cargo.toml" -p nativeres-
 
 # No game corpus needed: upstream's existing writer creates one synthetic rectangle.
 cargo run -- fixture "$NATIVERES_ROOT" target/rectangle.bin
+# Full workload verification, generated authorized data and committed synthetic baselines:
+python3 tools/verify-replay.py "$NATIVERES_ROOT"
 ```
 
 Prepare `local/metadata.tsv` from `examples/host-meta.tsv`. Set build to the
@@ -61,7 +86,7 @@ explicit "nothing to replay" is **not corpus validation**. Do not set
 PPSSPP framedumps must use PPSSPP's existing playback; they cannot be given to
 NativeRes replay. No physical-Vita claim follows from either host renderer.
 
-## Optional finite live recording patch
+## Deferred integration-lab session: finite live recording
 
 See [patch instructions](../patches/README.md). It adds only instrumentation,
 behind `bench-measure`, with no render/GE scheduling or optimization changes.
@@ -74,7 +99,7 @@ behind `bench-measure`, with no render/GE scheduling or optimization changes.
    avoid menus/loading during the sample unless those are the scene under test.
 3. Keep the scene running past 61 seconds. The existing low-priority writer saves
    `ux0:data/nativeres/bench.tsv` **after** the sample ends. No storage writes are
-   introduced during the sample. Two existing SPSC rings reserve 512 KiB (524,288 bytes) total;
+   introduced during the sample. Three SPSC rings reserve 1 MiB (1,048,576 bytes) total;
    disclose this memory/instrumentation cost. No new threads, sockets or profiler UI.
 4. Copy the file to `local/` after capture, check the renderer/user log's bench
    status, and import with a completed device metadata template:
@@ -120,10 +145,38 @@ likewise requires an actual extension sampler and disclosed interval. Treat
 `sceGxmFinish` mode 2 as a serialized diagnostic experiment, not normal-throughput
 evidence. Host instruction counts do not predict Vita costs.
 
-## Hardware exit checklist
+## Deferred hardware evidence gate
 
-- [ ] Patch-off and patch-on cross-build using NativeRes's documented SDK image,
-      target scripts and pinned nightly; inspect feature-off elimination.
+Run the session as one automated integration-lab job, not individual category tests.
+The final integration environment owns device deployment/startup and extraction;
+ge-bench introduces no device-control daemon. Install the built SUPRX using the
+pinned NativeRes README's existing Adrenaline activation path (the PRX is embedded),
+use the same fixed-clock scene in all trials, and retain SHA/patch/settings metadata.
+The recorder automatically warms up for 30 seconds, measures for 30 seconds and
+exports after 61 seconds. One export includes every enabled category. A failed
+import is a failed session, not a request to manually assess each metric.
+
+After the lab's existing transport supplies `bench.tsv`, these commands are the
+entire analysis job; nonzero exit means fail:
+
+```sh
+ge-bench import live device-meta.tsv bench.tsv device.tsv
+ge-bench validate device.tsv
+ge-bench summary device.tsv > summary.tsv
+ge-bench report device.tsv > report.md
+```
+
+Pass criteria: complete end marker, no overflow/clock/queue/buffer-pairing errors,
+valid identities/order, and matching run metadata. A missing metric is unavailable,
+not zero or a failed device. Acceptance does not require the scene to trigger every
+fallback/resource behavior. Deterministic host tests already cover exceptional paths.
+ABBA with the same independent observer, and any physical scanout/latency checks,
+remain full-system evidence gates at final integration; no device result is claimed now.
+
+Future lab evidence to retain in the consolidated session:
+
+- [x] Patch-off and patch-on cross-build using installed SDKs, upstream scripts and
+      pinned nightly; feature-off symbols absent, feature-on present, ELF linkage checked.
 - [ ] Verify file export, buffer identity pairing, actual clock/firmware metadata,
       expected event counts and zero loss/errors on physical Vita.
 - [ ] Validate native/fallback transitions, repeats and 20/30/60-FPS scenes.
@@ -138,6 +191,8 @@ evidence. Host instruction counts do not predict Vita costs.
 - [ ] Check proposed system goals (95% average/cadence, 90% low, ≤one game frame
       added latency) only with matched full-system evidence. These remain targets.
 
-Vita3K is an optional functional smoke path for plugin loading/export where
-supported. It is neither a physical-Vita performance measurement nor a substitute
-for SDK cross-build or the hardware checklist. No emulator run is claimed here.
+Vita3K was investigated: the available source leaves sceCompatStart,
+sceCompatReadShared32 and sceCompatLCDCSync unimplemented. This NativeRes plugin
+depends on Adrenaline/ScePspemu, so it has no supported standalone Vita3K execution
+path. No emulator/device performance is claimed; host platform-call tests and real
+target builds provide the applicable software verification.
