@@ -156,8 +156,48 @@ The recorder automatically warms up for 30 seconds, measures for 30 seconds and
 exports after 61 seconds. One export includes every enabled category. A failed
 import is a failed session, not a request to manually assess each metric.
 
-After the lab's existing transport supplies `bench.tsv`, these commands are the
-entire analysis job; nonzero exit means fail:
+### Optional transport: ge-vita-companion
+
+[ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion) can fetch the
+file from a Vita on your network. Any other way of copying it works equally well.
+No build, host test or CI job needs it or a Vita.
+
+```sh
+export GE_VITA_COMPANION="${GE_VITA_COMPANION:-../ge-vita-companion}"
+python "$GE_VITA_COMPANION/tools/vitactl.py" status      # exit 4: report as not run
+python "$GE_VITA_COMPANION/tools/vitactl.py" download ux0:data/nativeres/bench.tsv local/bench.tsv
+```
+
+If the checkout is missing or `status` exits with 4, report the hardware check as
+**not run**, with the reason. That is neither a pass nor a fail.
+
+- Poll and transfer nothing during the 30-second warmup and the 30-second sample:
+  FTP uses the Vita's CPU, storage and Wi-Fi. Download only after the export.
+- VitaCompanion itself stays loaded during the run. Say so in the notes you keep
+  with the report; the schema has no field for it.
+- `vitactl` does not install taiHEN plugins, edit the taiHEN config, set clocks or
+  launch Adrenaline. The console's owner does that and starts the scene.
+
+The ge-gxm conformance suite needs no plugin, so it can run unattended. With
+`GEGPU0001` in `allowed_titleids`, its log and stop file in `write_roots`, and a
+`gecheck.vpk` built as the ge-gxm README describes:
+
+```sh
+python "$GE_VITA_COMPANION/tools/vitactl.py" run-app --vpk ../ge-gxm/build/vita/gecheck.vpk \
+  --log ux0:data/gegpu0001.log --until "^SUITE cases=" --settle 120 --timeout 400 \
+  --stop-file ux0:data/gegpu0001.stop --stopped "^DONE " --out local/gegpu0001.log
+```
+
+`--settle` keeps the network quiet while the suite runs; raise it if the suite takes
+longer. Import the log with the [ge-gxm adapter](adapters.md), using `boundary=render-readback`
+and the firmware and clocks the console really used. If those are unknown, do not
+import it as a Vita run. The values are render, synchronization and readback times,
+never game or GPU performance.
+
+### Analysis
+
+Once `bench.tsv` is on the PC, these commands are the entire analysis job;
+nonzero exit means fail:
 
 ```sh
 ge-bench import live device-meta.tsv bench.tsv device.tsv

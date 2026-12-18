@@ -1,7 +1,7 @@
 # Requirements traceability and acceptance
 
 This matrix covers the normative requirements in [initial-one-shot.md](../initial-one-shot.md)
-and the final audit. Line ranges identify the original text; related clauses share
+and the final audit. Line ranges identify the text at `46891fd`; related clauses share
 a row only when the implementation and verification are the same. Historical
 context and proposed ecosystem targets are not silently promoted to delivered results.
 

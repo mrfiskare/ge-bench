@@ -60,6 +60,26 @@ fallbacks, failure/reordering/missing callbacks, overflow/full FIFO, partial/fai
 I/O, and 1,800 sampled frames with all stage fields. Successful exports feed the
 production parser/reporter; failures must be rejected. This is not hardware evidence.
 
+## Physical Vita: ge-gxm log collection
+
+Run on 2026-12-18 on one console through the
+[optional transport](protocol.md#optional-transport-ge-vita-companion), with
+VitaCompanion 1.12 loaded and no `vitactl` traffic for the first 120 seconds after launch.
+This is separate from the host results above.
+
+| Status | Check | Observation |
+|---|---|---|
+| PASS | `vitactl.py status` | Exit 0; exit 4 with an unreachable address |
+| PASS | `vitactl.py run-app` with the ge-gxm suite, command as in the protocol | `INIT rc=0`, `SUITE cases=226 failed=0`, `DONE rc=0 cleanup=0`; app uninstalled afterwards |
+| PASS | `vitactl.py download` of the same log | Same SHA-256 as the copy `run-app` saved |
+| PASS | ge-gxm adapter on that log, grammar only | 113 records accepted at each of 480×272 and 960×544, using placeholder metadata; output discarded |
+| NOT RUN | Import and report as a Vita run | Firmware and clocks of the console were not recorded, and a Vita run requires them |
+| NOT RUN | NativeRes `bench-measure` recording | Needs the owner to install the plugin, set the clocks and start the scene |
+
+ge-gxm revision `9aad1798ae6960fe7a4c809a833de5b37d16a880`, package SHA-256
+`3828435c283ca76ea3eb6e071e6985a728182417249cda78d4b0933da027253c`. No device timing
+is reported here, and every NativeRes hardware gate in the protocol stays open.
+
 ## Target integration
 
 The initial build exposed the installed Vita ld's missing `--section-ordering-file`.

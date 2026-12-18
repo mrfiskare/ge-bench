@@ -41,6 +41,7 @@ The ecosystem draws PSP games at the Vita's native 960×544 with GXM, alongside 
 | [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | Planned · scaffold only |
 | [ge-fast](https://github.com/mrfiskare/ge-fast) | Measured performance patches for ge-gxm | Planned · scaffold only |
 | [ge-present](https://github.com/mrfiskare/ge-present) | Nonblocking frame delivery and pacing | Planned · scaffold only |
+| [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion) | Optional access to a physical Vita for hardware checks | In development |
 
 ge-bench is independently usable while ge-gxm develops. Its future integration uses a small
 [file-based adapter contract](docs/adapters.md), with no runtime link or assumed unfinished API.
@@ -86,6 +87,9 @@ See the [requirements matrix](docs/acceptance.md) and [optimization coverage](do
   display-setbuf callbacks, repeats/fallbacks and queue-to-callback latency in a finite 30-second window.
   It also records existing capture/copy/queue/recorder timings and copy bytes, buffers during measurement,
   and exports afterward. No renderer behavior changes are included.
+
+If you have a Vita of your own, ge-vita-companion can
+[fetch its logs for import](docs/protocol.md#optional-transport-ge-vita-companion); nothing here requires it.
 
 Start with the [measurement protocol](docs/protocol.md), [source inventory](docs/sources.md),
 [schema](docs/schema.md), [adapters](docs/adapters.md) and [verification record](docs/verification.md).
