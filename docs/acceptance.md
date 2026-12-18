@@ -26,7 +26,7 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | P | `PPSSPP_HEADLESS=... python3 frametests.py frametests/frametests.json --jobs 4` in disposable PPSSPP clone | 52/52; 0 failures/errors/new references |
 | Q | Same upstream runner, `target/audit-corpus/verify.json --jobs 1` | Acquired lighting dump against PSP reference: 1/1; 0 new references |
 | S | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated JSON/logs; all 13 check groups pass |
-| D | `python3 tools/test_bench.py` | 4 tests pass: a simulated Vita is restored after an interruption at any step |
+| D | `python3 tools/test_bench.py` | 8 tests pass: a simulated Vita is restored after an interruption at any step; cleanup, comparison, locking, exit codes |
 | V | `tools/bench.py` `live`, `overhead`, `gxm --on both` on one console | [Physical Vita](verification.md#physical-vita) |
 | C | Fresh clone host checks + GitHub Actions | See final commit's Actions result and verification record |
 

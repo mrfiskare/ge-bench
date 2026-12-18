@@ -9,7 +9,7 @@ OUT="$PWD/target/device"
 mkdir -p "$OUT/env" "$OUT/psp"
 
 arm-vita-eabi-gcc -std=c11 -O2 -Wall -Wextra -Werror device/envprobe/main.c -Wl,-q -o "$OUT/env/probe.elf" \
-    -ltaihen_stub -lScePower_stub -lSceLibKernel_stub -lSceKernelModulemgr_stub \
+    -ltaihen_stub -lSceGxm_stub -lSceSysmem_stub -lScePower_stub -lSceLibKernel_stub -lSceKernelModulemgr_stub \
     -lSceKernelThreadMgr_stub -lSceProcessmgr_stub -lSceIofilemgr_stub
 vita-elf-create "$OUT/env/probe.elf" "$OUT/env/probe.velf"
 vita-make-fself -c "$OUT/env/probe.velf" "$OUT/env/eboot.bin"

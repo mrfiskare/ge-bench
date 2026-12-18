@@ -3,8 +3,11 @@
 """Tests of tools/bench.py against a simulated Vita. They need no device, emulator or SDK."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -102,6 +105,86 @@ class Session(unittest.TestCase):
                 bench.install_live(bench.vita_env)
             self.assertEqual((vita.files, vita.changes), (files, 0))
             self.assertFalse(bench.SESSION.is_file())
+
+
+class Results(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved = {n: getattr(bench, n) for n in ("LOCAL", "RUNS", "SESSION", "ge", "short")}
+        self.addCleanup(lambda: [setattr(bench, n, v) for n, v in saved.items()])
+        bench.LOCAL = Path(folder.name)
+        bench.RUNS, bench.SESSION = bench.LOCAL / "runs", bench.LOCAL / "session.json"
+
+    def add(self, day, name, ok=True):
+        path = bench.RUNS / f"202601{day:02}-120000-{name}"
+        path.mkdir(parents=True)
+        (path / "result.json").write_text(json.dumps({"ok": ok}))
+        return path
+
+    def test_cleanup_keeps_new_protected_and_foreign_things(self):
+        good = [self.add(day, "live-heavy") for day in range(1, 6)]
+        failed = [self.add(day, "live-heavy", ok=False) for day in range(11, 14)]
+        other = self.add(1, "gxm-vita")
+        mine = bench.RUNS / "notes"
+        mine.mkdir()
+        bench.keep_command(type("Args", (), {"run": good[0].name}))
+        backups = [bench.LOCAL / f"vita-backup/202601{day:02}-120000-x" for day in range(1, 9)]
+        for path in backups:
+            path.mkdir(parents=True)
+        bench.SESSION.write_text(json.dumps({"backup": str(backups[0])}))
+        bench.clean(2)
+        left = [p for p in [*good, *failed, other, mine, *backups] if p.is_dir()]
+        self.assertEqual(left, [good[0], *good[3:], *failed[1:], other, mine, backups[0], *backups[3:]])
+
+    def test_comparison_uses_the_platform_tolerance_and_reports_regressions(self):
+        args = type("Args", (), {"percent": None})
+        for platform, percent in bench.TOLERANCE.items():
+            runs = [self.add(day, f"gxm-{platform}") for day in (1, 2)]
+            for path in runs:
+                (path / "960x544.tsv").write_text(f"ge-bench\t1\nmeta\tplatform\t{platform}\n")
+            args.before, args.after = (p.name for p in runs)
+            used = []
+
+            def gate(error):
+                def run(command, *rest, check=True):
+                    used.extend(rest[2:])
+                    return subprocess.CompletedProcess([], bool(error), "", error)
+                return run
+            bench.ge = gate("")
+            bench.short = str
+            self.assertFalse(bench.compare(args)["regressed"])
+            self.assertEqual(used, [percent])
+            bench.ge = gate("ge-bench: 1 of 2 metrics regressed by more than 5%:\n  a: 1 -> 2 ms (+100%)\n")
+            with self.assertRaises(bench.Failure) as caught:
+                bench.compare(args)
+            self.assertEqual(caught.exception.details["regressions"], {"960x544.tsv": ["a: 1 -> 2 ms (+100%)"]})
+
+
+class CommandLine(unittest.TestCase):
+    def call(self, *args, **env):
+        done = subprocess.run([sys.executable, "-B", bench.__file__, *args], capture_output=True, text=True,
+                              env={**bench.os.environ, **env})
+        return done.returncode, json.loads(done.stdout)
+
+    def test_one_json_object_and_not_run_without_targets(self):
+        with tempfile.TemporaryDirectory() as empty:
+            env = {"GE_VITA_COMPANION": empty, "GE_GXM": empty, "TMP": empty, "TEMP": empty, "TMPDIR": empty}
+            code, result = self.call("doctor", **env)
+            self.assertEqual((code, result["ok"]), (0, True))
+            self.assertFalse(any(result["can_run"].values()))
+            code, result = self.call("gxm", **env)
+            self.assertEqual((code, result["exit_code"], result["ok"]), (4, 4, False))
+
+    def test_measurements_exclude_each_other(self):
+        with tempfile.TemporaryDirectory() as empty:
+            saved, tempfile.tempdir = tempfile.tempdir, empty
+            try:
+                with bench.exclusive():
+                    code, result = self.call("env", TMP=empty, TEMP=empty, TMPDIR=empty)
+            finally:
+                tempfile.tempdir = saved
+            self.assertEqual((code, result["exit_code"]), (5, 5))
 
 
 class Firmware(unittest.TestCase):

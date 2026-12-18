@@ -60,8 +60,8 @@ the existing GXM display callback; pairing held in the recordings on hardware. G
 is unwrapped separately, without equating PSP and ARM clocks. Game/native IDs are
 not used to infer missing state-changing work or to change frame delivery.
 
-Two more things happen only with the feature on. The recorder keeps the console awake, because the Vita halts a
-game nobody plays, and NativeRes's first-start chooser stays closed, because it would wait for a button. It also
+Two more things happen only with the feature on. The recorder keeps the console awake, because the Vita locks
+and suspends a game nobody plays, and NativeRes's first-start chooser stays closed, because it would wait for a button. It also
 reads the CPU, GPU and bus clocks on every 30th game flip and writes their range first.
 
 Export uses the existing low-priority log-writer wakeups and occurs only after the

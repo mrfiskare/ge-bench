@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One command for device and emulator measurements. Python standard library only.
+"""Device and emulator measurements for scripts and AI agents. Python standard library only.
 
-  bench.py doctor                          what is available on this computer and console
+  bench.py doctor                          what is available, and which commands can run
   bench.py build                           build the device helpers and the NativeRes recorder
   bench.py env                             firmware and clocks of the Vita
-  bench.py gxm --on vita|vita3k|both       measure the ge-gxm conformance suite
+  bench.py gxm [--on vita|vita3k|both]     measure the ge-gxm conformance suite
   bench.py live [--scene NAME ...]         record NativeRes presenting generated PSP scenes
   bench.py overhead                        stock Adrenaline, NativeRes and the recorder compared
-  bench.py restore                         undo an interrupted live session on the Vita
+  bench.py compare BEFORE AFTER            fail if AFTER regressed; takes names from "runs"
+  bench.py runs | keep RUN | clean         list results, protect one from cleanup, clean up now
+  bench.py restore                         undo an interrupted live session (done automatically, too)
+
+Standard output is one JSON object; progress goes to standard error. Exit codes: 0 success, 1 failure or
+regression, 2 usage, 3 timeout, 4 not run (a target is not available), 5 another measurement is running.
+Results go to local/runs/<time>-<name>/, with result.json in each.
 
 The Vita is reached through ge-vita-companion (GE_VITA_COMPANION, default ../ge-vita-companion),
-the emulator is the official build pinned in ge-gxm (GE_GXM, default ../ge-gxm). Exit code 4 means "not run": the target is not available.
-Results go to local/runs/<time>-<name>/.
+the emulator is the official build pinned in ge-gxm (GE_GXM, default ../ge-gxm).
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -27,17 +33,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / "local"
+RUNS = LOCAL / "runs"
 DEVICE = ROOT / "target/device"
 PLUGIN = ROOT / "target/native-builds/on-adrenaline-native-res.suprx"
 NATIVERES = "5c03e693327a610ec3e5d043643c4cb1ef32e53b"
 COMPANION = Path(os.environ.get("GE_VITA_COMPANION") or ROOT.parent / "ge-vita-companion").resolve()
 GXM = Path(os.environ.get("GE_GXM") or ROOT.parent / "ge-gxm").resolve()
 SESSION = LOCAL / "live-session.json"
-NOT_RUN = 4
+NOT_RUN, BUSY = 4, 5
+KEEP_RUNS, KEEP_BACKUPS = 10, 5
+# How much worse a run may be by default, in percent: more than repeated runs of one build differ.
+TOLERANCE = {"vita": 5, "vita3k": 30}
 
 WORK = "ux0:data/agent-test"
 TAI = "ur0:tai/config.txt"
@@ -50,9 +61,9 @@ SCENES = {"fps60": 60, "fps30": 30, "fps20": 20, "mixed": None, "fallback": None
 
 
 class Failure(Exception):
-    def __init__(self, message, code=1):
+    def __init__(self, message, code=1, **details):
         super().__init__(message)
-        self.code = code
+        self.code, self.details = code, details
 
 
 def sha256(path):
@@ -60,18 +71,40 @@ def sha256(path):
 
 
 def say(text):
-    print(text, flush=True)
+    """Progress. Standard output is only for the result."""
+    print(text, file=sys.stderr, flush=True)
+
+
+def short(path):
+    return Path(path).resolve().relative_to(ROOT).as_posix()
+
+
+@contextmanager
+def exclusive():
+    """One measurement at a time on this computer: they share the Vita and disturb each other."""
+    with (Path(tempfile.gettempdir()) / "ge-bench.lock").open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Failure("another bench.py is measuring; try again later", BUSY)
+        yield  # Closing the file releases the lock, also when this process is killed.
 
 
 # --- programs on this computer ----------------------------------------------------------------
 
-def linux(script):
+def linux(script, cwd=ROOT):
     """Run a shell script where the Unix toolchains are: here, or in WSL on Windows."""
     if os.name == "nt":
         if not shutil.which("wsl.exe"):
             raise Failure("building on Windows needs WSL", NOT_RUN)
-        return subprocess.run(["wsl.exe", "--exec", "bash", "-lc", script], cwd=ROOT)
-    return subprocess.run(["bash", "-lc", script], cwd=ROOT)
+        return subprocess.run(["wsl.exe", "--exec", "bash", "-lc", script], cwd=cwd, stdout=sys.stderr)
+    return subprocess.run(["bash", "-lc", script], cwd=cwd, stdout=sys.stderr)
 
 
 _ge_bench = None
@@ -83,7 +116,7 @@ def ge(*args, check=True):
     if _ge_bench is None:
         native = shutil.which("cargo") is not None
         build = "cargo build --quiet --release --locked"
-        done = subprocess.run(build.split(), cwd=ROOT) if native else linux(build)
+        done = subprocess.run(build.split(), cwd=ROOT, stdout=sys.stderr) if native else linux(build)
         if done.returncode:
             raise Failure("ge-bench does not build")
         if native:
@@ -98,7 +131,7 @@ def ge(*args, check=True):
 
 
 def new_run(name):
-    path = LOCAL / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+    path = RUNS / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
     path.mkdir(parents=True)
     return path
 
@@ -106,6 +139,13 @@ def new_run(name):
 def write_meta(path, **meta):
     path.write_text("ge-bench\t1\n" + "".join(f"meta\t{k}\t{v}\n" for k, v in meta.items()),
                     encoding="utf-8", newline="\n")
+
+
+def finish(directory, **result):
+    """Save what a run found for other programs, and return it."""
+    result = {"run": directory.name, "directory": short(directory), **result}
+    (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return result
 
 
 def report(run, directory):
@@ -174,15 +214,15 @@ def vita_env(reload=False):
     vpk = DEVICE / "envprobe.vpk"
     if not vpk.is_file():
         raise Failure("device helpers are not built: run bench.py build")
-    vita("status")
     log = LOCAL / "env.log"
     if reload:
         flag = LOCAL / "reload"
         flag.write_text("1\n")
         vita("mkdir", WORK)
         vita("upload", flag, f"{WORK}/ge-bench-env.reload")
-    vita("run-app", "--vpk", vpk, "--log", f"{WORK}/ge-bench-env.log", "--until", "^DONE",
+    vita("run-app", "--vpk", vpk, "--replace", "--log", f"{WORK}/ge-bench-env.log", "--until", "^DONE",
          "--timeout", 60, "--interval", 1, "--out", log)
+    vita("delete", f"{WORK}/ge-bench-env.log")
     text = log.read_text()
     if reload and "RELOAD rc=0" not in text:
         raise Failure("taiHEN did not reload its config")
@@ -194,6 +234,14 @@ def vita_env(reload=False):
     if env["clocks_stable"] != "1":
         raise Failure("the Vita's clocks change by themselves")
     return env
+
+
+def prepare_vita():
+    """Make sure that the Vita is there, and that no interrupted session is left on it."""
+    vita("status")
+    if SESSION.is_file():
+        say("Undoing an interrupted live session")
+        restore()
 
 
 # --- the emulator -----------------------------------------------------------------------------
@@ -264,12 +312,12 @@ def run_vita3k(vpk, title, log_name, until, stop_name, out, timeout=600):
 
 def run_gxm_on_vita(vpk, out, settle):
     """Run the suite once. The stop file is there from the start, so the app exits as soon as it is
-    done: the Vita halts an app that stays idle, and it would then never see a later stop file."""
+    done: the Vita suspends an app that stays idle, and it would then never see a later stop file."""
     log, stop = "ux0:data/gegpu0001.log", "ux0:data/gegpu0001.stop"
     flag = LOCAL / "stop"
     flag.write_text("stop\n")
     vita("delete", log)
-    vita("install", vpk)
+    vita("install", vpk, "--replace")
     try:
         vita("upload", flag, stop)
         vita("launch", "GEGPU0001")
@@ -279,58 +327,88 @@ def run_gxm_on_vita(vpk, out, settle):
     finally:
         vita("quit", "GEGPU0001", check=False)
         vita("delete", stop, check=False)
+        vita("delete", log, check=False)
         vita("uninstall", "GEGPU0001")
 
 
-def gxm(args):
+def gxm_vpk(args):
+    """The suite to measure and the commit it was built from."""
+    def git(*command):
+        return subprocess.run(["git", *command], cwd=GXM, capture_output=True, text=True).stdout.strip()
     vpk = (args.vpk or GXM / "build/vita/gecheck.vpk").resolve()
+    if args.rebuild and linux("sh tools/build.sh", GXM).returncode:
+        raise Failure("ge-gxm does not build")
     if not vpk.is_file():
-        raise Failure("no gecheck.vpk: build ge-gxm or pass --vpk", NOT_RUN)
-    build = args.build or subprocess.run(["git", "rev-parse", "HEAD"], cwd=GXM, capture_output=True,
-                                         text=True).stdout.strip()
-    platforms = ["vita", "vita3k"] if args.on == "both" else [args.on]
-    if "vita3k" in platforms:
-        vita3k_exe()
-    if "vita" in platforms:
-        vita("status")
-    results = {}
-    for platform in platforms:
-        directory = new_run(f"gxm-{platform}")
-        env = vita_env() if platform == "vita" else None
-        logs = []
-        for i in range(args.runs):
-            log = directory / f"suite-{i + 1}.log"
-            say(f"{platform}: suite {i + 1} of {args.runs}")
+        raise Failure("no gecheck.vpk: pass --rebuild or --vpk", NOT_RUN)
+    if args.build:
+        return vpk, args.build
+    if not args.rebuild and (args.vpk or git("status", "--porcelain", "--untracked-files=no")
+                             or vpk.stat().st_mtime < int(git("log", "-1", "--format=%ct") or 0)):
+        raise Failure("cannot tell which ge-gxm commit the VPK was built from: pass --rebuild or --build SHA")
+    return vpk, git("rev-parse", "HEAD")
+
+
+def measure_gxm(platform, vpk, build, args):
+    directory = new_run(f"gxm-{platform}")
+    env = vita_env() if platform == "vita" else None
+    logs = []
+    for i in range(args.runs):
+        log = directory / f"suite-{i + 1}.log"
+        say(f"{platform}: suite {i + 1} of {args.runs}")
+        if platform == "vita":
+            run_gxm_on_vita(vpk, log, args.settle)
+        else:
+            run_vita3k(vpk, "GEGPU0001", "gegpu0001.log", r"^PRESENTED|^DONE", "gegpu0001.stop", log)
+        logs.append(log)
+    if env and vita_env() != env:
+        raise Failure("the Vita's clocks changed during the measurement")
+    clocks = {k: env[k] if env else "na" for k in ("cpu_mhz", "gpu_mhz", "bus_mhz")}
+    files = {}
+    for resolution in ("480x272", "960x544"):
+        meta = directory / f"meta-{resolution}.tsv"
+        write_meta(meta, build=build, variant="fork", package=sha256(vpk), platform=platform,
+                   firmware=env["firmware"] if env else "na", **clocks, resolution=resolution,
+                   settings="conformance", scene="ge-gxm-suite", warmup_ms=0, window_ms=0,
+                   instrumentation="process-clock", source="ge-gxm-case", synthetic="true",
+                   clock_policy="fixed" if env else "uncontrolled",
+                   host="ps-vita;vitacompanion-loaded" if env else f"vita3k-{vita3k_pin()}-vulkan",
+                   boundary="render-readback")
+        parts = []
+        for log in logs:
+            part = directory / f"{log.stem}-{resolution}.tsv"
+            ge("import", "ge-gxm", meta, log, part)
+            parts.append(part)
+        merged = directory / f"{resolution}.tsv"
+        ge("merge", merged, *parts)
+        files[resolution] = short(merged)
+    report(directory / "960x544.tsv", directory)
+    return finish(directory, platform=platform, ok=True, repetitions=args.runs, build=build,
+                  package=sha256(vpk), files=files, env=env or {"emulator": vita3k_pin()})
+
+
+def gxm(args):
+    vpk, build = gxm_vpk(args)
+    results, code = {}, 0
+    for platform in ("vita", "vita3k") if args.on == "both" else (args.on,):
+        try:
             if platform == "vita":
-                run_gxm_on_vita(vpk, log, args.settle)
+                prepare_vita()
             else:
-                run_vita3k(vpk, "GEGPU0001", "gegpu0001.log", r"^PRESENTED|^DONE", "gegpu0001.stop", log)
-            logs.append(log)
-        if env and vita_env() != env:
-            raise Failure("the Vita's clocks changed during the measurement")
-        clocks = {k: env[k] if env else "na" for k in ("cpu_mhz", "gpu_mhz", "bus_mhz")}
+                vita3k_exe()
+            results[platform] = measure_gxm(platform, vpk, build, args)
+        except Failure as error:
+            # The other platform is still worth measuring.
+            say(f"{platform}: {error}")
+            results[platform] = {"ok": False, "exit_code": error.code, "error": str(error)}
+            code = error.code if code in (0, NOT_RUN) else code
+    result = {"platforms": results}
+    if args.on == "both" and not code:
         for resolution in ("480x272", "960x544"):
-            meta = directory / f"meta-{resolution}.tsv"
-            write_meta(meta, build=build, variant="fork", package=sha256(vpk), platform=platform,
-                       firmware=env["firmware"] if env else "na", **clocks, resolution=resolution,
-                       settings="conformance", scene="ge-gxm-suite", warmup_ms=0, window_ms=0,
-                       instrumentation="process-clock", source="ge-gxm-case", synthetic="true",
-                       clock_policy="fixed" if env else "uncontrolled",
-                       host="ps-vita;vitacompanion-loaded" if env else f"vita3k-{vita3k_pin()}-vulkan",
-                       boundary="render-readback")
-            parts = []
-            for log in logs:
-                part = directory / f"{log.stem}-{resolution}.tsv"
-                ge("import", "ge-gxm", meta, log, part)
-                parts.append(part)
-            merged = directory / f"{resolution}.tsv"
-            ge("merge", merged, *parts)
-            results[platform, resolution] = merged
-        report(directory / "960x544.tsv", directory)
-        say(f"{platform}: PASS, {args.runs} run(s); {directory.relative_to(ROOT).as_posix()}")
-    if len(platforms) == 2:
-        for resolution in ("480x272", "960x544"):
-            say(f"{resolution}: " + ge("parity", results["vita", resolution], results["vita3k", resolution]).stdout.strip())
+            ge("parity", *(ROOT / results[p]["files"][resolution] for p in ("vita", "vita3k")))
+        result["parity"] = True
+    if code:
+        raise Failure("; ".join(f"{p}: {r['error']}" for p, r in results.items() if not r["ok"]), code, **result)
+    return result
 
 
 # --- live NativeRes recordings ----------------------------------------------------------------
@@ -338,8 +416,7 @@ def gxm(args):
 def restore(_args=None):
     """Undo everything the journal lists. Safe to repeat."""
     if not SESSION.is_file():
-        say("Nothing to restore")
-        return
+        return {"restored": False, "detail": "nothing to restore"}
     session = json.loads(SESSION.read_text(encoding="utf-8"))
     vita("status")
     vita("quit", "PSPEMUCFW", check=False, live=True)
@@ -361,12 +438,11 @@ def restore(_args=None):
     vita_env(reload=True)
     SESSION.unlink()
     say("The Vita is as it was before the session")
+    return {"restored": True}
 
 
 def install_live(env_source):
     """Put the recorder, the scene and the one-shot autoboot plugin on the Vita."""
-    if SESSION.is_file():
-        raise Failure("an earlier session was not restored: run bench.py restore")
     if listing("ux0:tai"):
         raise Failure("ux0:tai exists; only ur0:tai/config.txt is supported")
     backups = LOCAL / "vita-backup"
@@ -441,7 +517,7 @@ def start_scene(text, directory):
 
 def overhead(args):
     need_built(PLUGIN.with_name(PLUGIN.name.replace("on-", "off-", 1)))
-    vita("status")
+    prepare_vita()
     directory = new_run(f"overhead-{args.scene}")
     results = {"stock": [], "nativeres": [], "recorder": []}
     try:
@@ -473,7 +549,10 @@ def overhead(args):
         lines.append(f"| {variant} | {', '.join(f'{fps:.2f}' for fps, _ in values)} | "
                      f"{', '.join(f'{draw:.3f}' for _, draw in values)} | {100 * (mean / base - 1):+.2f}% |")
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    say("\n".join(lines[4:]) + f"\n{directory.relative_to(ROOT).as_posix()}")
+    return finish(directory, platform="vita", ok=True, scene=args.scene, package=sha256(PLUGIN), setups={
+        variant: {"game_fps": [round(fps, 3) for fps, _ in values], "draw_ms": [draw for _, draw in values],
+                  "percent_vs_stock": round(100 * (statistics.mean(draw for _, draw in values) / base - 1), 3)}
+        for variant, values in results.items()})
 
 
 def wait_for(remote, local, pattern, timeout, what):
@@ -515,13 +594,16 @@ def record(scene, directory, env):
     ge("import", "live", meta, directory / "bench.tsv", run)
     report(run, directory)
     values = dict(re.findall(r"^aggregate\t(\S+)\t(\S+)", (directory / "summary.tsv").read_text(), re.M))
-    say(f"{scene}: game {float(values['game.interval_fps']):.2f} fps, "
-        f"native {float(values.get('native.interval_fps', 0)):.2f} fps, "
-        f"repeats {values.get('repeat.total', '0')}, fallbacks {values.get('fallback.total', '0')}; "
-        f"{directory.relative_to(ROOT).as_posix()}")
-    expected = SCENES[scene]
-    if expected and abs(float(values["game.interval_fps"]) - expected) > 0.02 * expected:
-        raise Failure(f"{scene} should run at {expected} fps")
+    expected, fps = SCENES[scene], float(values["game.interval_fps"])
+    good = not expected or abs(fps - expected) <= 0.02 * expected
+    result = finish(directory, platform="vita", ok=good, scene=scene, build=NATIVERES, package=sha256(PLUGIN),
+                    files={"960x544": short(run)}, env={"firmware": env["firmware"], **clocks},
+                    game_fps=round(fps, 3), native_fps=round(float(values.get("native.interval_fps", 0)), 3),
+                    repeats=int(values.get("repeat.total", 0)), fallbacks=int(values.get("fallback.total", 0)))
+    say(f"{scene}: game {result['game_fps']} fps, native {result['native_fps']} fps")
+    if not good:
+        raise Failure(f"{scene} should run at {expected} fps, not {fps:.2f}")
+    return result
 
 
 def need_built(*paths):
@@ -532,21 +614,99 @@ def need_built(*paths):
 
 def live(args):
     need_built()
-    vita("status")
+    prepare_vita()
+    recordings = []
     try:
         env = install_live(vita_env)
         for scene in args.scene or ["fps60"]:
             for _ in range(args.runs):
-                record(scene, new_run(f"live-{scene}"), env)
+                recordings.append(record(scene, new_run(f"live-{scene}"), env))
+    except Failure as error:
+        error.details["recordings"] = recordings
+        raise
     finally:
         restore()
+    return {"recordings": recordings}
+
+
+# --- results ----------------------------------------------------------------------------------
+
+def stored_runs():
+    """Every run, newest first."""
+    found = []
+    for path in sorted(RUNS.glob("*"), reverse=True) if RUNS.is_dir() else []:
+        name = re.fullmatch(r"\d{8}-\d{6}-(.+)", path.name)
+        if name and path.is_dir():
+            saved = path / "result.json"
+            result = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {}
+            found.append({"run": path.name, "name": name[1], "ok": result.get("ok", False),
+                          "kept": (path / "KEEP").is_file()})
+    return found
+
+
+def find_run(text):
+    path = RUNS / Path(text).name
+    if not re.fullmatch(r"\d{8}-\d{6}-.+", path.name) or not path.is_dir():
+        raise Failure(f"no such run: {text}")
+    return path
+
+
+def clean(keep=KEEP_RUNS):
+    """Delete old runs: of each kind, all but the newest good and the newest failed ones."""
+    removed, seen = [], {}
+    for run in stored_runs():
+        if run["kept"]:
+            continue
+        kind = run["name"], run["ok"]
+        seen[kind] = seen.get(kind, 0) + 1
+        if seen[kind] > keep:
+            shutil.rmtree(RUNS / run["run"])
+            removed.append(run["run"])
+    # Backups of the Vita's own files. The one of an unfinished session is still needed.
+    active = json.loads(SESSION.read_text(encoding="utf-8"))["backup"] if SESSION.is_file() else None
+    backups = [p for p in sorted((LOCAL / "vita-backup").glob("*"), reverse=True)
+               if p.is_dir() and re.match(r"\d{8}-\d{6}", p.name) and str(p) != active]
+    for path in backups[KEEP_BACKUPS:]:
+        shutil.rmtree(path)
+        removed.append(path.name)
+    return removed
+
+
+def keep_command(args):
+    path = find_run(args.run)
+    (path / "KEEP").write_text("bench.py clean leaves this run alone; delete this file to release it\n")
+    return {"kept": path.name}
+
+
+def compare(args):
+    """Judge every metric of a run against an earlier run of the same kind."""
+    before, after = find_run(args.before), find_run(args.after)
+    names = [p.name for p in sorted(before.glob("*.tsv")) if re.fullmatch(r"run\.tsv|\d+x\d+\.tsv", p.name)]
+    if not names or any(not (after / name).is_file() for name in names):
+        raise Failure("these runs hold no results that can be compared")
+    regressions, percent, text = {}, args.percent, ""
+    for name in names:
+        platform = re.search(r"^meta\tplatform\t(\w+)", (after / name).read_text(encoding="utf-8"), re.M)[1]
+        percent = TOLERANCE[platform] if args.percent is None else args.percent
+        done = ge("gate", before / name, after / name, percent, check=False)
+        if done.returncode and "metrics regressed by more than" not in done.stderr:
+            raise Failure(done.stderr.strip())
+        regressions[name] = [line.strip() for line in done.stderr.splitlines()[1:] if line.strip()]
+        text += ge("report", before / name, after / name).stdout + "\n"
+    saved = after / f"compare-{before.name}.md"
+    saved.write_text(text, encoding="utf-8", newline="\n")
+    result = {"before": before.name, "after": after.name, "percent": percent, "regressions": regressions,
+              "report": short(saved)}
+    if any(regressions.values()):
+        raise Failure("the later run regressed", regressed=True, **result)
+    return {"regressed": False, **result}
 
 
 # --- other commands ---------------------------------------------------------------------------
 
 def env_command(_args):
-    for key, value in vita_env().items():
-        say(f"{key}: {value}")
+    prepare_vita()
+    return vita_env()
 
 
 def build(_args):
@@ -556,57 +716,97 @@ def build(_args):
               f"git -C {clone} checkout -q --detach {NATIVERES}; }}; python3 tools/verify-native.py {clone}")
     if linux(script).returncode:
         raise Failure("the build failed")
+    return {"plugin": sha256(PLUGIN)}
 
 
 def doctor(_args):
-    def line(name, good, detail):
-        say(f"{'ok     ' if good else 'missing'} {name}: {detail}")
-    line("ge-bench CLI", shutil.which("cargo") or shutil.which("wsl.exe"), "cargo, or cargo in WSL")
-    helpers = all((DEVICE / n).is_file() for n in ("envprobe.vpk", "EBOOT.PBP", "gebench_boot.prx"))
-    line("device helpers", helpers and PLUGIN.is_file(), "bench.py build")
-    line("ge-gxm suite", (GXM / "build/vita/gecheck.vpk").is_file(), "gecheck.vpk, for bench.py gxm")
-    try:
-        detail, good = f"official build {vita3k_pin()}, downloaded on first use", True
-    except Failure as error:
-        detail, good = str(error), False
-    line("Vita3K", good, detail)
-    try:
-        detail, good = vita("status")["command_detail"], True
-    except Failure as error:
-        detail, good = str(error), False
-    line("Vita", good, detail)
-    if SESSION.is_file():
-        line("last live session", False, "not restored: run bench.py restore")
+    """What is there, and which commands can therefore run. A Vita that is off is not an error."""
+    def attempt(check):
+        try:
+            return {"ok": True, "detail": check()}
+        except Failure as error:
+            return {"ok": False, "detail": str(error)}
+
+    def exists(hint, *paths):
+        if not all(p.is_file() for p in paths):
+            raise Failure(hint)
+        return "ready"
+
+    def toolchain():
+        if not (shutil.which("cargo") or shutil.which("wsl.exe")):
+            raise Failure("install Rust, or WSL with Rust")
+        return "ready"
+    checks = {
+        "cli": attempt(toolchain),
+        "helpers": attempt(lambda: exists("run bench.py build", PLUGIN, *(
+            DEVICE / n for n in ("envprobe.vpk", "EBOOT.PBP", "gebench_boot.prx")))),
+        "gxm_suite": attempt(lambda: exists("pass --rebuild or --vpk", GXM / "build/vita/gecheck.vpk")),
+        "vita3k": attempt(lambda: f"official build {vita3k_pin()}, downloaded on first use"),
+        "vita": attempt(lambda: vita("status")["command_detail"]),
+    }
+    good = {name: check["ok"] for name, check in checks.items()}
+    on_vita = good["cli"] and good["helpers"] and good["vita"]
+    return {"checks": checks, "interrupted_session": SESSION.is_file(), "can_run": {
+        "gxm --on vita": on_vita and good["gxm_suite"],
+        "gxm --on vita3k": good["cli"] and good["vita3k"] and good["gxm_suite"],
+        "live": on_vita, "overhead": on_vita}}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, handler in (("doctor", doctor), ("build", build), ("env", env_command), ("restore", restore)):
-        sub.add_parser(name).set_defaults(handler=handler)
-    q = sub.add_parser("gxm", help="measure the ge-gxm conformance suite")
-    q.add_argument("--on", choices=("vita", "vita3k", "both"), default="vita")
-    q.add_argument("--runs", type=int, default=1, help="repetitions, merged into one run")
+
+    def add(name, handler, text, measures=False):
+        q = sub.add_parser(name, help=text, description=text)
+        q.set_defaults(handler=handler, measures=measures)
+        return q
+
+    add("doctor", doctor, "what is available, and which commands can run")
+    add("build", build, "build the device helpers and the NativeRes recorder", True)
+    add("env", env_command, "firmware and clocks of the Vita", True)
+    q = add("gxm", gxm, "measure the ge-gxm conformance suite", True)
+    q.add_argument("--on", choices=("vita", "vita3k", "both"), default="both")
+    q.add_argument("--runs", type=int, default=2, help="repetitions, merged into one run (default 2)")
+    q.add_argument("--rebuild", action="store_true", help="build ge-gxm first")
     q.add_argument("--vpk", type=Path, help="default: GE_GXM/build/vita/gecheck.vpk")
-    q.add_argument("--build", help="ge-gxm commit the VPK was built from (default: HEAD of GE_GXM)")
+    q.add_argument("--build", help="ge-gxm commit the VPK was built from, if it is not the current one")
     q.add_argument("--settle", type=int, default=110, help="seconds without traffic to the Vita per run")
-    q.set_defaults(handler=gxm)
-    q = sub.add_parser("overhead", help="compare stock Adrenaline, NativeRes and the recorder")
-    q.add_argument("--scene", choices=list(SCENES), default="heavy")
-    q.set_defaults(handler=overhead)
-    q = sub.add_parser("live", help="record NativeRes on the Vita; installs, then removes, its plugins")
+    q = add("live", live, "record NativeRes on the Vita; installs, then removes, its plugins", True)
     q.add_argument("--scene", action="append", choices=list(SCENES), help="repeatable; default fps60")
     q.add_argument("--runs", type=int, default=1, help="recordings of each scene")
-    q.set_defaults(handler=live)
+    q = add("overhead", overhead, "compare stock Adrenaline, NativeRes and the recorder", True)
+    q.add_argument("--scene", choices=list(SCENES), default="heavy")
+    q = add("compare", compare, "fail if the later run regressed")
+    q.add_argument("before")
+    q.add_argument("after")
+    q.add_argument("--percent", type=float, help=f"allowed loss (default by platform: {TOLERANCE})")
+    add("runs", lambda _: {"runs": stored_runs()}, "list the stored results, newest first")
+    q = add("keep", keep_command, "protect a run, such as a baseline, from cleanup")
+    q.add_argument("run")
+    q = add("clean", lambda a: {"removed": clean(a.keep)}, "delete old results now", True)
+    q.add_argument("--keep", type=int, default=KEEP_RUNS, help=f"newest runs to keep of each kind (default {KEEP_RUNS})")
+    add("restore", restore, "undo an interrupted live session on the Vita", True)
     args = parser.parse_args()
-    if getattr(args, "runs", 1) < 1:
-        parser.error("--runs must be at least 1")
+    if getattr(args, "runs", 1) < 1 or (args.command == "clean" and args.keep < 0):
+        parser.error("the number is too small")
+    code, result = 0, {}
     try:
-        args.handler(args)
+        if args.measures:
+            with exclusive():
+                try:
+                    result = args.handler(args)
+                finally:
+                    if args.command in ("gxm", "live", "overhead"):
+                        clean()
+        else:
+            result = args.handler(args)
     except Failure as error:
-        print(("not run: " if error.code == NOT_RUN else "bench.py: ") + str(error), file=sys.stderr)
-        return error.code
-    return 0
+        code, result = error.code, {**error.details, "error": str(error)}
+    except Exception as error:  # An agent must get its JSON object whatever happens.
+        traceback.print_exc()
+        code, result = 1, {"error": f"{type(error).__name__}: {error}"}
+    print(json.dumps({"ok": code == 0, "exit_code": code, "command": args.command, **result}, indent=2))
+    return code
 
 
 if __name__ == "__main__":

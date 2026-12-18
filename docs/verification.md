@@ -38,7 +38,7 @@ Commands below use Linux/WSL shell syntax, from ge-bench root except noted.
 | PASS | `cargo clippy --workspace --all-targets --locked -- -D warnings` | No owned warnings |
 | PASS | `cargo test --workspace --locked` | 41 tests: 35 measurement + 6 CLI; zero failures |
 | PASS | `cargo test --release --workspace --locked` | Same 41 pass |
-| PASS | `python3 tools/test_bench.py` | 4 tests: a simulated Vita is restored after an interruption at any step; firmware version parsing |
+| PASS | `python3 tools/test_bench.py` | 8 tests: a simulated Vita is restored after an interruption at any step; cleanup, comparison, locking, JSON and exit codes, firmware version parsing |
 | PASS | `cargo run -- report examples/synthetic.tsv` | Golden synthetic Markdown |
 | PASS | `cargo run -- report examples/synthetic.tsv examples/synthetic.tsv` | Compatible comparison |
 | PASS | `cargo run -- summary examples/synthetic.tsv` | Versioned machine-readable summary |
@@ -104,19 +104,42 @@ NativeRes sets 444 MHz, so the first two rows may differ in more than NativeRes'
 
 ### ge-gxm suite on the Vita and in Vita3K
 
-`bench.py gxm`, two runs on each, ge-gxm `9aad179`, VPK SHA-256
-`3828435c283ca76ea3eb6e071e6985a728182417249cda78d4b0933da027253c`. The Vita ran at 333/222/222 MHz, the same
-before and after. Vita3K was official build 4691 (`8041ef142`) with Vulkan on Windows, with uncontrolled clocks.
+`bench.py gxm`, two runs on each, ge-gxm `0514192`, VPK SHA-256
+`cf3277329afa462708d7862d096f94e3f3ca2be0d78af5bcf54e000dbd24d458`. An application that uses the GPU ran at
+333/111/222 MHz (CPU/GPU/bus) on the Vita, the same before and after. Vita3K was official build 4691 (`8041ef142`)
+with Vulkan on Windows, with uncontrolled clocks.
 
 | | Vita | Vita3K |
 |---|---:|---:|
 | Cases passed in each run | 226 of 226 | 226 of 226 |
-| Render and readback per case at 960×544 | 12.3–91.2 ms | 102.8–210.0 ms |
-| Change of a case between the runs, median / largest | 0.26% / 3.49% | 2.73% / 19.75% |
-| Rank correlation of the case times between the runs | 0.97 | 0.30 |
+| Render and readback per case at 960×544 | 12.3–91.2 ms | 102.7–207.6 ms |
+| Change of a case between the runs, median / largest | 0.28% / 2.14% | 0.30% / 14.91% |
+| Rank correlation of the case times between the runs | 0.98 | 0.37 |
 
-`parity` passes at both resolutions: the same 113 cases completed on both. The rank correlation between Vita and
-Vita3K is −0.01 for the first runs and 0.23 for the second, so Vita3K does not show which cases are slow on a Vita.
+The same 113 cases completed on both at each resolution. The rank correlation between Vita and Vita3K is 0.25 for
+the first runs and 0.22 for the second, so Vita3K says little about which cases are slow on a Vita.
+
+`compare` found no regression between two such measurements of one build on the Vita, at 5%. In Vita3K it found none
+at 30% between `9aad179` and `0514192`; single cases had changed by up to 23%.
+
+### Without a person
+
+| Status | Check | Observation |
+|---|---|---|
+| PASS | `gxm`, `live` and `overhead`, each started with the Vita locked | Same results as above; overhead of NativeRes 3.20% again |
+| PASS | `live` killed during a recording, then started again | The second one undid the first and recorded normally |
+| PASS | The Vita afterwards | taiHEN config identical to the original; no plugin, scene, recording or test app left |
+
+How the lock behaves, with a test application that writes a line every second:
+
+| Situation | Observation |
+|---|---|
+| Launched with the screen locked | Told to suspend after 1 second, stopped after 11 to 14 |
+| `screen on` before the launch | The same |
+| A synthetic swipe before the launch | Runs; 8 of 8, with and without `screen on` |
+| No input after the launch | Stopped after 175 seconds |
+| Stick or L button held through VitaCompanion | Stopped after 175 seconds |
+| Rear touch held through VitaCompanion | Still running after 237 seconds; the application reads the touch panels |
 
 ### Not run
 

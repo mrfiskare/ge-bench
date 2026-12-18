@@ -147,7 +147,7 @@ int main(void) {
         if (fallback && period % 2) draw_cpu(frame, target);
         else draw_ge(frame, target, heavy ? 64 : 16);
         busy += sceKernelGetSystemTimeLow() - begin;
-        // The Vita halts a game nobody is playing. Adrenaline passes on only this tick, not
+        // The Vita locks and suspends an idle game. Adrenaline passes on only this tick, not
         // scePowerTick. The recorder keeps recordings awake; here it is the same in every setup.
         if (observe && frame % 30 == 0) sceKernelPowerTick(0);
         while (sceDisplayGetVcount() - last < (unsigned)rate) sceDisplayWaitVblankStart();

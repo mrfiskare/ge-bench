@@ -89,8 +89,10 @@ Nothing here is linked into a sibling, and no sibling needs ge-bench to build or
 
 | Repository | Before and after a change |
 |---|---|
-| ge-gxm, ge-fast | `bench.py gxm --on vita --vpk FILE --build SHA` on both builds, then `gate` on the two result files. `--on both` also checks parity with Vita3K. |
+| ge-gxm, ge-fast | `bench.py gxm --rebuild` before and after, or `--vpk FILE --build SHA` for a finished build; then `bench.py compare`. Checks parity between the Vita and Vita3K, too. |
 | ge-capture, ge-cache, ge-present | Emit schema v1 as below, or record the whole pipeline with `bench.py live`. |
+
+The [agent guide](../AGENTS.md) describes the commands. These are the parts underneath, for files of your own:
 
 ```sh
 ge-bench merge all.tsv run-1.tsv run-2.tsv      # repeated runs with identical metadata
@@ -98,7 +100,8 @@ ge-bench gate before.tsv after.tsv 5            # nonzero exit if something is m
 ge-bench parity vita.tsv vita3k.tsv             # same cases completed; times are not compared
 ```
 
-Choose the percentage above the spread of repeated runs of one build. `build` and `package` may differ between the
+Choose the percentage above the spread of repeated runs of one build. Changes of a time by less than 0.05 ms are
+never a regression. `build` and `package` may differ between the
 two sides; firmware, clocks, scene and settings may not.
 
 ## Producer extension contract

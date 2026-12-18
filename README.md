@@ -15,13 +15,17 @@ without dependencies, an optional recorder patch for NativeRes, and one script t
 ```sh
 python tools/bench.py doctor                          # what is ready, and what is missing
 python tools/bench.py build                           # device helpers and the NativeRes recorder
-python tools/bench.py gxm --on both --runs 2          # ge-gxm suite on the Vita and in Vita3K
+python tools/bench.py gxm --rebuild                   # ge-gxm suite on the Vita and in Vita3K
 python tools/bench.py live --scene fps60 --scene heavy  # record NativeRes presenting generated scenes
 python tools/bench.py overhead                        # stock Adrenaline, NativeRes and the recorder compared
+python tools/bench.py compare BEFORE AFTER            # fails if the later run regressed
 ```
 
-Nobody has to touch the Vita. `live` and `overhead` install their plugins for the session and then put the
-console back as it was; `restore` does that after an interruption. Reports go to `local/runs/`.
+It is made for AI agents and scripts: every command prints one JSON object and has a defined exit code. The
+[agent guide](AGENTS.md) is the place to start.
+
+Nobody has to touch the Vita: it is woken, unlocked and cleaned up automatically. `live` and `overhead` install their plugins for the session and then put the
+console back as it was; `restore` does that after an interruption. Results go to `local/runs/`, where old ones are deleted.
 The Vita is reached through [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion), and the emulator
 is the official build that [ge-gxm](https://github.com/mrfiskare/ge-gxm) pins; check both out next to this
 repository. The [protocol](docs/protocol.md#device-sessions) says what a session changes and how to read the results.
@@ -104,7 +108,7 @@ See the [requirements matrix](docs/acceptance.md) and [optimization coverage](do
   It also records existing capture/copy/queue/recorder timings and copy bytes, buffers during measurement,
   and exports afterward. No renderer behavior changes are included.
 
-- **Regression gate:** `gate BEFORE AFTER PERCENT` fails if a cadence or a stage got worse by more than
+- **Regression gate:** `bench.py compare` judges two stored runs. Below it, `gate BEFORE AFTER PERCENT` fails if a cadence or a stage got worse by more than
   `PERCENT`; `parity VITA VITA3K` checks that both completed the same ge-gxm cases, without comparing their times.
   [How the other repositories use these](docs/adapters.md#use-from-the-other-repositories).
 

@@ -96,7 +96,7 @@ pub fn game(now: u64, psp_time: u32, frame: u32) {
         }
     }
     if FLIPS.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
-        // Nobody presses a button during a recording, and an idle console halts the game.
+        // Nobody presses a button during a recording, and an idle console suspends the game.
         // Safe: a plain system call; 0 resets the idle timers.
         unsafe { crate::sys::sceKernelPowerTick(0) };
     }

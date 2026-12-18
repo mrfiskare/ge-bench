@@ -583,6 +583,12 @@ fn gate_judges_direction_and_threshold() {
         let (judged, worse) = regressions(&before, &after, allowed).unwrap();
         assert_eq!((judged, worse.len()), (1, failures), "{value} {allowed}");
     }
+    // Two microseconds are a lot in percent, but nothing in a frame.
+    let tiny = |us: f64| timed(&[("duration", "busy", us, "us")]);
+    for (value, failures) in [(17., 0), (64., 0), (66., 1)] {
+        let (_, worse) = regressions(&tiny(15.), &tiny(value), 5.).unwrap();
+        assert_eq!(worse.len(), failures, "{value}");
+    }
     // Frame rates are worse when they fall: 60 to 30 FPS.
     let cadence = |gap: f64| {
         let mut r = base();

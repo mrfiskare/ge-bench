@@ -363,6 +363,9 @@ pub fn compatible(a: &Run, b: &Run) -> Result<()> {
     Ok(())
 }
 
+/// Two recordings of one build differ by a few microseconds, which is a lot for a tiny stage in percent.
+pub const NEGLIGIBLE_MS: f64 = 0.05;
+
 /// Whether a larger value of this summary metric is worse (`Some(true)`), better, or not judged.
 fn larger_is_worse(r: &Record) -> Option<bool> {
     let suffix = r.name.rsplit('.').next().unwrap_or("");
@@ -375,7 +378,8 @@ fn larger_is_worse(r: &Record) -> Option<bool> {
 }
 
 /// Metrics of `b` that are worse than in `a` by more than `percent`, and how many were judged.
-/// Single worst observations, sample counts and stage sums are not judged.
+/// Single worst observations, sample counts and stage sums are not judged, and neither are changes
+/// of a time by less than [`NEGLIGIBLE_MS`].
 pub fn regressions(a: &Run, b: &Run, percent: f64) -> Result<(usize, Vec<String>)> {
     if !percent.is_finite() || percent < 0.0 {
         return Err("the allowed regression must be a percentage of zero or more".into());
@@ -405,7 +409,8 @@ pub fn regressions(a: &Run, b: &Run, percent: f64) -> Result<(usize, Vec<String>
         };
         judged += 1;
         let loss = if up_is_worse { new - old } else { old - new };
-        if loss > old * percent / 100.0 {
+        let negligible = to_ms(loss, &r.unit).is_some_and(|ms| ms < NEGLIGIBLE_MS);
+        if loss > old * percent / 100.0 && !negligible {
             let change = if old == 0.0 {
                 "was zero".into()
             } else {
