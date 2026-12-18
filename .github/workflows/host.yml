@@ -25,8 +25,9 @@ jobs:
           repository: mrfiskare/adrenaline-native-res
           ref: 5c03e693327a610ec3e5d043643c4cb1ef32e53b
           path: target/audit-native
-      - uses: dtolnay/rust-toolchain@nightly-2026-10-01
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-10-01
           components: rustfmt, clippy
       - run: python3 tools/verify-software.py --native target/audit-native
       - uses: actions/upload-artifact@v4

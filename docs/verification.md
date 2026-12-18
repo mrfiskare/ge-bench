@@ -158,6 +158,12 @@ written or printed. Only scoped source/docs/test files are staged. Original Nati
 PPSSPP and other reference checkouts remain untouched. No release, tag, firmware,
 device operation, personal logs or third-party dump is part of delivery.
 
-Fresh-checkout and exact final remote/CI results accompany the final commit report.
-The Actions workflow checks stable/minimum Rust plus pinned NativeRes replay and
-actual recorder tests; target builds remain a separately verified SDK gate.
+Fresh clone `bf566fe7c025be2b68b0d73a3b673b5a19f4e783` passed
+`python3 tools/verify-software.py`: all nine host check groups, examples and a clean
+working tree. Its first Actions run passed stable and Rust 1.88 host jobs, but the
+NativeRes job could not resolve a dated action ref. The workflow now supplies
+`nightly-2026-10-01` through the toolchain input to the action's supported master
+ref. This CI wiring failure was repaired rather than relabelled as a test pass.
+Exact final remote/CI evidence accompanies the final commit report. The workflow
+checks stable/minimum Rust plus pinned NativeRes replay and actual recorder tests;
+target builds remain a separately verified SDK gate.
