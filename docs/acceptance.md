@@ -5,9 +5,9 @@ and the final audit. Line ranges identify the text at `46891fd`; related clauses
 a row only when the implementation and verification are the same. Historical
 context and proposed ecosystem targets are not silently promoted to delivered results.
 
-**Standalone verdict: SOFTWARE COMPLETE — HARDWARE VALIDATION DEFERRED.** Physical
-measurements were explicitly removed from standalone acceptance by the maintainer.
-The software evidence below is separate from those deferred full-system claims.
+**Verdict: complete in software, and measured on a physical Vita with generated scenes.**
+Real games and physical display latency are not measured. Device results are separate
+from the software evidence, under key V.
 
 ## Verification keys (commands actually executed)
 
@@ -16,8 +16,8 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 
 | Key | Command | Observed result |
 |---|---|---|
-| H | `cargo test --workspace --locked` | 36 tests pass (31 library integration, 5 CLI); zero failures |
-| R | `cargo test --release --workspace --locked` | Same 36 pass |
+| H | `cargo test --workspace --locked` | 41 tests pass (35 library integration, 6 CLI); zero failures |
+| R | `cargo test --release --workspace --locked` | Same 41 pass |
 | F | `cargo fmt --all -- --check`; optional rustfmt checks in verify-software.py | Pass |
 | L | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass |
 | I | `cargo run -- patch-test target/audit-native all` | 12 process-isolated real-recorder scenarios pass |
@@ -25,7 +25,9 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | T | `python3 tools/verify-native.py target/audit-native` | PSP PRX and Vita ELF/SUPRX off/on built; zero unresolved ELF symbols; feature elimination verified |
 | P | `PPSSPP_HEADLESS=... python3 frametests.py frametests/frametests.json --jobs 4` in disposable PPSSPP clone | 52/52; 0 failures/errors/new references |
 | Q | Same upstream runner, `target/audit-corpus/verify.json --jobs 1` | Acquired lighting dump against PSP reference: 1/1; 0 new references |
-| S | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated JSON/logs; all 12 check groups pass |
+| S | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated JSON/logs; all 13 check groups pass |
+| D | `python3 tools/test_bench.py` | 4 tests pass: a simulated Vita is restored after an interruption at any step |
+| V | `tools/bench.py` `live`, `overhead`, `gxm --on both` on one console | [Physical Vita](verification.md#physical-vita) |
 | C | Fresh clone host checks + GitHub Actions | See final commit's Actions result and verification record |
 
 ## Original requirements
@@ -45,7 +47,7 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | 124–125: missing/zero, wrap, invalid timestamps, duplicate IDs, metadata | Run::validate, unwrap_u32, compatible | Named missing/wrap/timestamp/duplicate/metadata tests H | Complete |
 | 126–128: statistics, no overlapping totals, compatible comparisons | stats/summarize/markdown/compatible | Hand-computed statistics, overlap and coverage tests H/R | Complete |
 | 129–130: human and machine reports | markdown, summarize, Run::encode | Golden report + CLI summary H; B real replay reports | Complete |
-| 131–138: reproducible protocol, scene/windows/clocks, metrics/overhead/checklist, optional emulator | docs/protocol.md; automatic finite session | I/T; offline consolidated job S; Vita3K compatibility inspected | Complete procedure; physical execution deferred |
+| 131–138: reproducible protocol, scene/windows/clocks, metrics/overhead/checklist, optional emulator | docs/protocol.md; automatic finite session | I/T; offline consolidated job S; Vita3K compatibility inspected | Complete; physical runs V |
 | 139–143: minimal optional patch, no fork modification | patches/nativeres-measure.patch + bench_measure.rs | T application/off/on/linkage; I actual recorder | Complete |
 | 147–150: distinct native/game intervals, documented 1% low | stats/summarize; schema/report header | nearest_rank_and_hand_computed_low H | Complete |
 | 152: nearest-rank percentiles | stats | 10- and 101-value hand calculations H | Complete |
@@ -62,7 +64,7 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | 168–169: optional existing corpus runner; explicit absent skip | main regression | CLI absent/invalid/update guard H; B upstream CPU/raw | Complete |
 | 173: defensible comparison from real supported input | replay command/import_replay/report | B: real upstream timing output, A/B reports | Complete |
 | 174–175: tests; explicitly synthetic example; no fabricated stock | examples/synthetic.tsv; README | H/R golden synthetic report | Complete |
-| 176–179: schema/contract/checklist; device optional; minimal deps | docs/schema/adapters/protocol; Cargo.toml | H independent; T target builds | Complete; hardware deferred |
+| 176–179: schema/contract/checklist; device optional; minimal deps | docs/schema/adapters/protocol; Cargo.toml | H independent; T target builds; V | Complete |
 | 183–187: provide NativeRes/ge-gxm importers and producer contract, no runtime link | import_*; docs/adapters/optimization.md | Future-producer contract and ge-gxm tests H | Complete |
 | 196–205: inspect/implement/fix/measure; reuse; no placeholders/framework expansion | Two Rust modules, existing replay/rings/scripts | H/I/B/T; actual report-index performance measurement | Complete |
 | 206–213: upstream conventions/license, independent pinned path, explicit boundaries | patches + THIRD_PARTY.md + docs | T uses upstream scripts; no foreign runtime dependency | Complete |
@@ -73,10 +75,10 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | 244–253: no Sony GE/render order/resource/sync changes; bounded work | observation-only NativeRes patches; bounded ring/FIFO | T identical PSP PRX off/on; I capacity/overflow/failure | Complete software boundary |
 | 257–263: equivalent quality/settings/clocks/windows, no fake progress/drop claims | compatible, metadata, docs/protocol | H comparisons; B matching iteration counts; no ID-gap drop inference | Complete |
 | 267–269: proposed whole-system 95%/90%/latency goals | docs/optimization.md | No stock/device claims | Targets explicitly deferred, not implementation requirements |
-| 273–275: worst cases, absolute ms/bytes, overhead/throughput distinction | summarize max, markdown deltas; docs | H/B reports; instrumentation overhead unmeasured | Complete |
+| 273–275: worst cases, absolute ms/bytes, overhead/throughput distinction | summarize max, markdown deltas; docs | H/B reports; overhead V | Complete |
 | 279–285: before/after tests, baseline, real examples, scoped patches, read-only refs | verification.md; tests/fixtures/expected*.txt | Baseline 28 tests; final H/R; B; reference status clean | Complete |
 | 286–294: noreply identity, privacy scan, explicit staging, verified public push | Git metadata and publication evidence | git var author/committer; authorized gh user/repo; diff review | Complete publication gate recorded with final commit |
-| 295–298: no releases/tags/firmware; truthful deferred hardware | docs/protocol/verification.md | No hardware operations; T and I instead | Complete |
+| 295–298: no releases/tags/firmware; truthful deferred hardware | docs/protocol/verification.md | No release, tag or firmware change; device runs V | Complete |
 | 302–310: GPL notices/attribution, unclear-license refs external, no private dumps | LICENSE, THIRD_PARTY.md, .gitignore | Only generated synthetic baselines committed; corpus in ignored target | Complete |
 | 313–324: revisions, changed components, exact checks/counts, conditions and gaps | docs/verification.md + final report | Evidence table above; final remote/CI evidence | Complete |
 
@@ -95,5 +97,5 @@ disposable pinned clone, never the active fork. Full conditions/results: [verifi
 | Fresh checkout / toolchain / lockfile / CI | C, host matrix stable and minimum Rust, native replay job | No hidden path/dependency; final outcome in verification record |
 
 The original stock-baseline acceptance phrase does not authorize fabrication:
-real upstream replay is the current comparative evidence. Physical Vita rates,
-GPU timestamps, input latency and instrumentation overhead remain unmeasured.
+the stock numbers under V are measured, in one generated scene. GPU timestamps, input
+latency and real games remain unmeasured.

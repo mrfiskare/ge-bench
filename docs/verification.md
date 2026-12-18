@@ -1,6 +1,6 @@
 # Acceptance verification record
 
-**SOFTWARE COMPLETE — HARDWARE VALIDATION DEFERRED.** This supersedes the initial
+**Verified in software, and measured on [one physical Vita](#physical-vita) with generated scenes.** This supersedes the initial
 completion claims at `ebad4fcddfefc8eec11979bdc6aa00398b060019`. The commit containing
 this record identifies the audited implementation; publication/CI evidence for
 that exact SHA is reported in the final completion message and GitHub Actions.
@@ -36,8 +36,9 @@ Commands below use Linux/WSL shell syntax, from ge-bench root except noted.
 | PASS | `rustfmt --edition 2021 --check patches/bench_measure.rs tools/native_fixture.rs` | Optional Rust sources formatted |
 | PASS | `rustfmt --edition 2021 --config skip_children=true --check tools/patch_harness.rs` | Harness formatted |
 | PASS | `cargo clippy --workspace --all-targets --locked -- -D warnings` | No owned warnings |
-| PASS | `cargo test --workspace --locked` | 36 tests: 31 measurement + 5 CLI; zero failures |
-| PASS | `cargo test --release --workspace --locked` | Same 36 pass |
+| PASS | `cargo test --workspace --locked` | 41 tests: 35 measurement + 6 CLI; zero failures |
+| PASS | `cargo test --release --workspace --locked` | Same 41 pass |
+| PASS | `python3 tools/test_bench.py` | 4 tests: a simulated Vita is restored after an interruption at any step; firmware version parsing |
 | PASS | `cargo run -- report examples/synthetic.tsv` | Golden synthetic Markdown |
 | PASS | `cargo run -- report examples/synthetic.tsv examples/synthetic.tsv` | Compatible comparison |
 | PASS | `cargo run -- summary examples/synthetic.tsv` | Versioned machine-readable summary |
@@ -45,10 +46,10 @@ Commands below use Linux/WSL shell syntax, from ge-bench root except noted.
 | PASS | `RUST_MIN_STACK=16777216 CARGO_TARGET_DIR="$PWD/target/nativeres" cargo test --manifest-path target/audit-native/Cargo.toml -p nativeres-core --quiet` | 819 pass, 1 upstream ignored; 3 pre-existing unused-mut warnings |
 | PASS | `python3 tools/verify-replay.py target/audit-native` | 6 generated workloads × 4 modes × independent A/B; upstream CPU/raw six-scene regression |
 | PASS | `python3 tools/verify-native.py target/audit-native` | Patch applies; actual PSP/Vita builds off/on; artifacts and linkage verified |
-| PASS | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated 12-group session, JSON statuses and logs |
+| PASS | `python3 tools/verify-software.py --native target/audit-native --targets` | Consolidated 13-group session, JSON statuses and logs |
 | PASS | `PPSSPP_HEADLESS="$PPSSPP/build/PPSSPPHeadless" python3 frametests.py frametests/frametests.json --jobs 4` in disposable PPSSPP | 52 tests, 0 failures, 0 errors, 0 new references |
 | PASS | Same upstream script with `target/audit-corpus/verify.json --jobs 1` | 1 acquired lighting case vs PSP suffix reference, 0 failures/errors/new references |
-| DEFERRED | Physical Vita rates, overhead, scanout and latency | Explicit final-integration evidence gate; no maintainer work required now |
+| NOT RUN | Real games, physical display changes and latency | Generated scenes on a physical Vita are reported below |
 | UNSUPPORTED | NativeRes under available Vita3K | SceCompatStart/ReadShared32/LCDCSync are unimplemented; no ScePspemu path to execute this plugin |
 
 The host tests exercise all six CLI adapters with faithful synthetic records and
@@ -60,25 +61,66 @@ fallbacks, failure/reordering/missing callbacks, overflow/full FIFO, partial/fai
 I/O, and 1,800 sampled frames with all stage fields. Successful exports feed the
 production parser/reporter; failures must be rejected. This is not hardware evidence.
 
-## Physical Vita: ge-gxm log collection
+## Physical Vita
 
-Run on 2026-12-18 on one console through the
-[optional transport](protocol.md#optional-transport-ge-vita-companion), with
-VitaCompanion 1.12 loaded and no `vitactl` traffic for the first 120 seconds after launch.
-This is separate from the host results above.
+Run on 2026-12-18 with `tools/bench.py` on one console: firmware 3.65 (HENkaku reports 3.74 to applications),
+Adrenaline 8.0.2, VitaCompanion 1.12 loaded, PSP clocks 222/111 MHz. Nobody touched the console and it was not
+rebooted. Everything here is a generated workload: it says how the pipeline behaves, not how games perform.
 
-| Status | Check | Observation |
-|---|---|---|
-| PASS | `vitactl.py status` | Exit 0; exit 4 with an unreachable address |
-| PASS | `vitactl.py run-app` with the ge-gxm suite, command as in the protocol | `INIT rc=0`, `SUITE cases=226 failed=0`, `DONE rc=0 cleanup=0`; app uninstalled afterwards |
-| PASS | `vitactl.py download` of the same log | Same SHA-256 as the copy `run-app` saved |
-| PASS | ge-gxm adapter on that log, grammar only | 113 records accepted at each of 480×272 and 960×544, using placeholder metadata; output discarded |
-| NOT RUN | Import and report as a Vita run | Firmware and clocks of the console were not recorded, and a Vita run requires them |
-| NOT RUN | NativeRes `bench-measure` recording | Needs the owner to install the plugin, set the clocks and start the scene |
+### NativeRes recordings
 
-ge-gxm revision `9aad1798ae6960fe7a4c809a833de5b37d16a880`, package SHA-256
-`3828435c283ca76ea3eb6e071e6985a728182417249cda78d4b0933da027253c`. No device timing
-is reported here, and every NativeRes hardware gate in the protocol stays open.
+`bench.py live`, NativeRes `5c03e69` with the recorder patch, 960×544, 30 seconds each after 30 seconds of warmup.
+The recorder read steady clocks of 444/222/222 MHz (CPU/GPU/bus). One recording per scene, no loss or pairing error.
+
+| Scene | Game fps | Native fps | Game p99, ms | Native frames | Repeats | Fallbacks |
+|---|---:|---:|---:|---:|---:|---:|
+| `fps60` | 59.94 | 59.94 | 16.69 | 1798 | 0 | 0 |
+| `fps30` | 29.97 | 29.97 | 33.37 | 900 | 899 | 0 |
+| `fps20` | 19.98 | 19.99 | 50.06 | 600 | 1199 | 0 |
+| `mixed` | 36.69 | 36.68 | 50.06 | 1100 | 698 | 0 |
+| `fallback` | 59.94 | 35.95 | 16.69 | 900 | 0 | 898 |
+| `heavy` | 32.12 | 32.13 | 32.14 | 964 | 834 | 0 |
+
+The table and the overhead below were measured with SUPRX
+`3f9ec68f8668a72d7d6c9fbcb22eb2e962ab7027c385a2a8d5de74f04dc97f7a`, built before the recorder's source was
+formatted. `fps60` was recorded again with the build listed under Target integration: again 59.94 fps, p99
+16.69 ms, 1798 frames and no repeats or fallbacks.
+
+**Invalid:** an earlier `heavy` with 128 draws per frame. NativeRes presented only fallback frames and the recorder
+marked the recording as failed, so it was rejected. The cause was not investigated.
+
+### Overhead
+
+`bench.py overhead`, scene `heavy`, two runs each in the order ABCCBA. The scene timed itself for 20 seconds.
+
+| Setup | Game fps | Time to draw a frame, ms | Against stock |
+|---|---:|---:|---:|
+| Stock Adrenaline | 33.17, 33.17 | 30.154, 30.154 | |
+| NativeRes without the recorder | 32.12, 32.12 | 31.118, 31.117 | +3.20% |
+| NativeRes with the recorder | 32.12, 32.12 | 31.117, 31.115 | +3.19% |
+
+In this scene the recorder itself costs nothing measurable. The CPU clock under stock Adrenaline was not read;
+NativeRes sets 444 MHz, so the first two rows may differ in more than NativeRes's work.
+
+### ge-gxm suite on the Vita and in Vita3K
+
+`bench.py gxm`, two runs on each, ge-gxm `9aad179`, VPK SHA-256
+`3828435c283ca76ea3eb6e071e6985a728182417249cda78d4b0933da027253c`. The Vita ran at 333/222/222 MHz, the same
+before and after. Vita3K was official build 4691 (`8041ef142`) with Vulkan on Windows, with uncontrolled clocks.
+
+| | Vita | Vita3K |
+|---|---:|---:|
+| Cases passed in each run | 226 of 226 | 226 of 226 |
+| Render and readback per case at 960×544 | 12.3–91.2 ms | 102.8–210.0 ms |
+| Change of a case between the runs, median / largest | 0.26% / 3.49% | 2.73% / 19.75% |
+| Rank correlation of the case times between the runs | 0.97 | 0.30 |
+
+`parity` passes at both resolutions: the same 113 cases completed on both. The rank correlation between Vita and
+Vita3K is −0.01 for the first runs and 0.23 for the second, so Vita3K does not show which cases are slow on a Vita.
+
+### Not run
+
+Real games, changes of the physical display, input or display latency, and other consoles or firmware versions.
 
 ## Target integration
 
@@ -93,18 +135,18 @@ are used. New `BENCH_MEASURE=1` enables the optional Cargo feature reproducibly.
 | Artifact | Off | On |
 |---|---:|---:|
 | Embedded PSP `nativeres.prx` | 27,886 bytes | 27,886 bytes, identical SHA-256 |
-| Vita `adrenaline-native-res.suprx` | 802,146 bytes | 805,691 bytes |
-| Vita linked `nativeres.elf` | 2,116,348 bytes | 2,120,800 bytes |
+| Vita `adrenaline-native-res.suprx` | 802,146 bytes | 805,716 bytes |
+| Vita linked `nativeres.elf` | 2,116,348 bytes | 2,120,556 bytes |
 | Unresolved ELF symbols | 0 | 0 |
 | `bench_measure` module symbols | Absent | Present |
 
 PRX SHA-256 in both variants:
 `3f22f5dc15e5a0ff9ac7b74d58a6a0bfa43c9605ebb4efcffe6f75504f6d87ba`.
-SUPRX off: `0967cebf9419069b522ea6a2b8830c4bf5c2aa701d40bd0e8ca3e0f9f36e120b`;
-on: `799442964ef766b074110b01fbd1a6abb9b8019010afb22f50d0bc57fc3612d9`.
+SUPRX off: `26331f97eff027d54b4955917cb685727600eb6518eb80ef0e5f0707419c7219`;
+on: `3557b107e341ee723045b9f886dbd380d8dbe33c9a58e54a80e101385cecdb4a`.
 Local `target/native-builds/results.json` retains all hashes. Binaries are ignored,
 not published. Feature-on reserves 1 MiB of bounded rings; it allocates no heap
-objects and does no storage I/O during sampling. Device CPU overhead is unmeasured.
+objects and does no storage I/O during sampling.
 
 ## Replay and corpus boundaries
 
@@ -129,7 +171,7 @@ frametime percentiles. Representative full-mode A observations on this host:
 
 These are real host observations on synthetic inputs, with uncontrolled clocks,
 not Vita frame rates or an optimization claim. Reruns vary; machine-readable outputs
-are generated locally. Instrumentation overhead and genuine stock comparisons are absent.
+are generated locally.
 
 PPSSPP was built in an isolated clone using CMake HEADLESS/HEADLESS_CROSS,
 NO_OPENGL, USING_X11_VULKAN=OFF, bundled PNG/zstd, USE_FFMPEG=OFF and USE_DISCORD=OFF.

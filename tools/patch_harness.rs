@@ -34,6 +34,22 @@ mod sys {
         n as i32
     }
     #[allow(non_snake_case)]
+    pub unsafe fn sceKernelPowerTick(_: i32) -> i32 {
+        0
+    }
+    #[allow(non_snake_case)]
+    pub unsafe fn scePowerGetArmClockFrequency() -> i32 {
+        444
+    }
+    #[allow(non_snake_case)]
+    pub unsafe fn scePowerGetGpuClockFrequency() -> i32 {
+        111
+    }
+    #[allow(non_snake_case)]
+    pub unsafe fn scePowerGetBusClockFrequency() -> i32 {
+        222
+    }
+    #[allow(non_snake_case)]
     pub unsafe fn sceIoClose(_: i32) -> i32 {
         0
     }
@@ -141,6 +157,9 @@ fn main() {
     let text = std::str::from_utf8(&bytes).unwrap();
     if matches!(scenario.as_str(), "normal" | "late" | "capacity") {
         assert!(text.contains("gb1\tgame\t4324966295\t2\n"));
+        assert!(text.starts_with(
+            "env\tcpu_mhz\t444\t444\nenv\tgpu_mhz\t111\t111\nenv\tbus_mhz\t222\t222\n"
+        ));
         assert_eq!(
             text.matches("gb1\tnative\t").count(),
             if scenario == "capacity" { 1802 } else { 2 }
@@ -160,6 +179,9 @@ fn main() {
     run.meta.insert("boundary".into(), "display-setbuf".into());
     run.meta
         .insert("source".into(), "actual-patch-simulated-syscalls".into());
+    for (key, mhz) in [("cpu_mhz", "444"), ("gpu_mhz", "111"), ("bus_mhz", "222")] {
+        run.meta.insert(key.into(), mhz.into());
+    }
     if matches!(scenario.as_str(), "normal" | "late" | "capacity") {
         analysis::import_live(&mut run, text).unwrap();
         run.validate().unwrap();

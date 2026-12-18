@@ -22,6 +22,7 @@ checks = [
     ("debug", ["cargo", "test", "--workspace", "--locked"]),
     ("release", ["cargo", "test", "--release", "--workspace", "--locked"]),
     ("lint", ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]),
+    ("device-runner", [sys.executable, "-B", "tools/test_bench.py"]),
     ("example-report", ["cargo", "run", "--locked", "--", "report", "examples/synthetic.tsv"]),
     ("example-compare", ["cargo", "run", "--locked", "--", "report", "examples/synthetic.tsv", "examples/synthetic.tsv"]),
     ("example-summary", ["cargo", "run", "--locked", "--", "summary", "examples/synthetic.tsv"]),

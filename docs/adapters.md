@@ -65,6 +65,9 @@ gb1<TAB>copy_bytes<TAB>bytes<TAB>frame_id
 gb1<TAB>end<TAB>0<TAB>0
 ```
 
+Before these the recorder writes `env<TAB>cpu_mhz|gpu_mhz|bus_mhz<TAB>lowest<TAB>highest`, the clocks it read
+during the sample. The import fails if one changed, or differs from the metadata. Files without them are accepted.
+
 The live adapter requires `boundary=display-setbuf` for the supplied patch. `game` uses `psp-system` /
 `game`; display events and latency use `vita-process` / `display-setbuf`. Latency
 is queue-call entry to successful display-buffer callback return, not input-to-photon
@@ -78,6 +81,25 @@ inspected NativeRes fork. They are inventoried, not assigned an invented format.
 An extension can emit `aggregate` rows in `count` or `cycles` with per-core/thread
 clock names. Retain calibration and dropped-reading counts; never equate phase
 sample counts with exact durations.
+
+## Use from the other repositories
+
+ge-bench holds the runner, the schema and the comparisons; ge-gxm keeps its conformance suite and log format.
+Nothing here is linked into a sibling, and no sibling needs ge-bench to build or test.
+
+| Repository | Before and after a change |
+|---|---|
+| ge-gxm, ge-fast | `bench.py gxm --on vita --vpk FILE --build SHA` on both builds, then `gate` on the two result files. `--on both` also checks parity with Vita3K. |
+| ge-capture, ge-cache, ge-present | Emit schema v1 as below, or record the whole pipeline with `bench.py live`. |
+
+```sh
+ge-bench merge all.tsv run-1.tsv run-2.tsv      # repeated runs with identical metadata
+ge-bench gate before.tsv after.tsv 5            # nonzero exit if something is more than 5% worse
+ge-bench parity vita.tsv vita3k.tsv             # same cases completed; times are not compared
+```
+
+Choose the percentage above the spread of repeated runs of one build. `build` and `package` may differ between the
+two sides; firmware, clocks, scene and settings may not.
 
 ## Producer extension contract
 

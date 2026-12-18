@@ -340,7 +340,8 @@ pub fn compatible(a: &Run, b: &Run) -> Result<()> {
             && a.meta.contains_key("sample_batches")
             && b.meta.contains_key("sample_batches")
             && matches!(k.as_str(), "warmup_ms" | "window_ms");
-        if !matches!(k.as_str(), "build" | "variant")
+        // `package` is the hash of the measured artifact: it changes with every build.
+        if !matches!(k.as_str(), "build" | "variant" | "package")
             && !batch_wall_time
             && a.meta.get(k) != b.meta.get(k)
         {
@@ -360,6 +361,93 @@ pub fn compatible(a: &Run, b: &Run) -> Result<()> {
         return Err("incompatible measurement coverage".into());
     }
     Ok(())
+}
+
+/// Whether a larger value of this summary metric is worse (`Some(true)`), better, or not judged.
+fn larger_is_worse(r: &Record) -> Option<bool> {
+    let suffix = r.name.rsplit('.').next().unwrap_or("");
+    match (suffix, r.unit.as_str()) {
+        ("one_percent_low" | "interval_fps", "fps") => Some(false),
+        ("mean" | "p95" | "p99", unit) if to_ms(1.0, unit).is_some() => Some(true),
+        ("total", _) if r.name == "fallback.total" => Some(true),
+        _ => None,
+    }
+}
+
+/// Metrics of `b` that are worse than in `a` by more than `percent`, and how many were judged.
+/// Single worst observations, sample counts and stage sums are not judged.
+pub fn regressions(a: &Run, b: &Run, percent: f64) -> Result<(usize, Vec<String>)> {
+    if !percent.is_finite() || percent < 0.0 {
+        return Err("the allowed regression must be a percentage of zero or more".into());
+    }
+    compatible(a, b)?;
+    let (sa, sb) = (summarize(a)?, summarize(b)?);
+    let after: BTreeMap<_, _> = sb
+        .records
+        .iter()
+        .map(|r| ((&r.name, &r.unit, &r.clock, &r.lane), r.value))
+        .collect();
+    let mut judged = 0;
+    let mut worse = Vec::new();
+    for r in &sa.records {
+        let Some(up_is_worse) = larger_is_worse(r) else {
+            continue;
+        };
+        let other = after
+            .get(&(&r.name, &r.unit, &r.clock, &r.lane))
+            .copied()
+            .flatten();
+        let (Some(old), Some(new)) = (r.value, other) else {
+            if r.value != other {
+                worse.push(format!("{}: measured in only one run", r.name));
+            }
+            continue;
+        };
+        judged += 1;
+        let loss = if up_is_worse { new - old } else { old - new };
+        if loss > old * percent / 100.0 {
+            let change = if old == 0.0 {
+                "was zero".into()
+            } else {
+                format!("{:+.2}%", 100.0 * (new - old) / old)
+            };
+            worse.push(format!(
+                "{}: {old:.3} -> {new:.3} {} ({change})",
+                r.name, r.unit
+            ));
+        }
+    }
+    if judged == 0 {
+        return Err("the runs have no metric that can be judged".into());
+    }
+    Ok((judged, worse))
+}
+
+/// Checks that two platforms completed the same ge-gxm cases at the same resolution.
+/// Returns the number of cases. Their timings are deliberately not compared.
+pub fn parity(a: &Run, b: &Run) -> Result<usize> {
+    a.validate()?;
+    b.validate()?;
+    if a.meta["platform"] == b.meta["platform"] {
+        return Err("parity needs runs from two different platforms".into());
+    }
+    for key in ["build", "package", "resolution", "boundary"] {
+        if a.meta.get(key) != b.meta.get(key) {
+            return Err(format!("parity needs the same {key}"));
+        }
+    }
+    let cases = |r: &Run| -> BTreeMap<String, String> {
+        r.meta
+            .iter()
+            .filter(|(k, _)| k.starts_with("ge_gxm.case_"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let (ca, cb) = (cases(a), cases(b));
+    if ca.is_empty() || ca != cb {
+        return Err("the runs did not complete the same ge-gxm cases".into());
+    }
+    Ok(ca.len())
 }
 
 /// Summary uses the same TSV grammar; all summary values are aggregates, never raw samples.
@@ -478,10 +566,26 @@ pub fn markdown(a: &Run, b: Option<&Run>) -> Result<String> {
         .map(|r| ((&r.name, &r.unit, &r.clock, &r.lane), r.value))
         .collect();
     let mut out = String::from("# ge-bench report\n\nPercentiles: nearest rank. 1% low: 1000 / mean of slowest ceil(N/100) intervals in ms (at least one).\nCadence is between distinct events, not vblank counts. Stages may overlap or nest: never summed.\nAggregate/batch timings have no frametime percentiles. GPU submit/wait is not GPU execution.\n\n");
-    if a.meta["synthetic"] == "true" {
+    let vita = a.meta["platform"] == "vita";
+    if a.meta["synthetic"] == "true" && vita {
+        out.push_str(
+            "**GENERATED WORKLOAD — real device timings, but not evidence about games.**\n\n",
+        );
+    } else if a.meta["synthetic"] == "true" {
         out.push_str("**SYNTHETIC — not benchmark evidence.**\n\n");
     }
-    writeln!(out, "Platform: **{}**. Boundary: **{}**. Physical Vita performance: **unverified by this report**.\n", cell(&a.meta["platform"]), cell(&a.meta["boundary"])).unwrap();
+    let evidence = if vita {
+        "Measured on a physical Vita under the conditions below, and only at this boundary."
+    } else {
+        "Physical Vita performance: **unverified by this report**."
+    };
+    writeln!(
+        out,
+        "Platform: **{}**. Boundary: **{}**. {evidence}\n",
+        cell(&a.meta["platform"]),
+        cell(&a.meta["boundary"])
+    )
+    .unwrap();
     out.push_str("| Metadata | A | B |\n|---|---|---|\n");
     for (k, v) in &a.meta {
         writeln!(
@@ -879,6 +983,21 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
         .any(|l| l.starts_with("gb") && !l.starts_with("gb1\t"))
     {
         return Err("unsupported live record version".into());
+    }
+    // The recorder's own clock readings must agree with the metadata.
+    for line in text.lines().filter(|l| l.starts_with("env\t")) {
+        let f: Vec<_> = line.split('\t').collect();
+        let [_, key @ ("cpu_mhz" | "gpu_mhz" | "bus_mhz"), low, high] = f.as_slice() else {
+            return Err("malformed env record".into());
+        };
+        if low != high {
+            return Err(format!("{key} changed during the sample: {low} to {high}"));
+        }
+        if run.meta.get(*key).map(String::as_str) != Some(*low) {
+            return Err(format!(
+                "{key} was {low} during the sample, not as in the metadata"
+            ));
+        }
     }
     for line in text.lines().filter(|l| l.starts_with("gb1\t")) {
         let f: Vec<_> = line.split('\t').collect();

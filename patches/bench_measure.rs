@@ -18,6 +18,10 @@ static LAST_NATIVE: AtomicU32 = AtomicU32::new(0);
 static HAVE_NATIVE: AtomicU32 = AtomicU32::new(0);
 static SAVED: AtomicU32 = AtomicU32::new(0);
 static CLOCK_ERROR: AtomicU32 = AtomicU32::new(0);
+/// Lowest and highest ARM, GPU and bus clock (MHz) seen during the sample.
+static CLOCKS: [[AtomicU32; 2]; 3] = [const { [AtomicU32::new(u32::MAX), AtomicU32::new(0)] }; 3];
+static CLOCK_READS: AtomicU32 = AtomicU32::new(0);
+static FLIPS: AtomicU32 = AtomicU32::new(0);
 // Display producer -> GXM callback consumer. A bounded identity FIFO, no waits.
 struct Slot {
     buffer: AtomicU32,
@@ -52,6 +56,25 @@ fn append<const N: usize>(ring: &LogRing<N>, kind: &str, time: u64, id: u32) {
     ring.append(&bytes[..n]);
 }
 
+/// Capture thread only: every 30th sampled game flip, so a change of clocks is noticed.
+fn read_clocks() {
+    if CLOCK_READS.fetch_add(1, Ordering::Relaxed) % 30 != 0 {
+        return;
+    }
+    // Safe: plain system calls without arguments.
+    let now = unsafe {
+        [
+            crate::sys::scePowerGetArmClockFrequency(),
+            crate::sys::scePowerGetGpuClockFrequency(),
+            crate::sys::scePowerGetBusClockFrequency(),
+        ]
+    };
+    for ([low, high], mhz) in CLOCKS.iter().zip(now) {
+        low.fetch_min(mhz.max(0) as u32, Ordering::Relaxed);
+        high.fetch_max(mhz.max(0) as u32, Ordering::Relaxed);
+    }
+}
+
 /// Capture thread only, for every observed game flip, regardless of recording.
 pub fn game(now: u64, psp_time: u32, frame: u32) {
     if now == 0 || now <= LAST_NOW.swap(now, Ordering::Relaxed) {
@@ -72,7 +95,13 @@ pub fn game(now: u64, psp_time: u32, frame: u32) {
             GAME_TIME.fetch_add(delta as u64, Ordering::Relaxed);
         }
     }
+    if FLIPS.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
+        // Nobody presses a button during a recording, and an idle console halts the game.
+        // Safe: a plain system call; 0 resets the idle timers.
+        unsafe { crate::sys::sceKernelPowerTick(0) };
+    }
     if sampling(now) {
+        read_clocks();
         append(&GAME, "game", GAME_TIME.load(Ordering::Relaxed), frame);
     }
 }
@@ -201,6 +230,14 @@ pub fn save(now: u64) {
             return;
         }
         let mut failed = false;
+        for (name, [low, high]) in ["cpu_mhz", "gpu_mhz", "bus_mhz"].iter().zip(&CLOCKS) {
+            let mut bytes = [0u8; 48];
+            let mut text = TextBuffer::new(&mut bytes);
+            let (low, high) = (low.load(Ordering::Relaxed), high.load(Ordering::Relaxed));
+            let _ = writeln!(text, "env\t{name}\t{low}\t{high}");
+            let n = text.len();
+            failed |= !write_all(fd, &bytes[..n]);
+        }
         failed |= !drain(fd, &GAME);
         failed |= !drain(fd, &STAGES);
         failed |= !drain(fd, &DISPLAY);

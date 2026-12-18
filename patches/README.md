@@ -56,9 +56,13 @@ text ring. The display thread publishes a bounded 16-slot FIFO of buffer identit
 **before** submitting (callback may run before submission returns). The callback
 validates identity and records after successful setbuf. A failed queue, unmatched
 buffer or overflow poisons the run. Callback execution is assumed serialized by
-the existing GXM display callback; verify this and pairing on hardware. Game time
+the existing GXM display callback; pairing held in the recordings on hardware. Game time
 is unwrapped separately, without equating PSP and ARM clocks. Game/native IDs are
 not used to infer missing state-changing work or to change frame delivery.
+
+Two more things happen only with the feature on. The recorder keeps the console awake, because the Vita halts a
+game nobody plays, and NativeRes's first-start chooser stays closed, because it would wait for a button. It also
+reads the CPU, GPU and bus clocks on every 30th game flip and writes their range first.
 
 Export uses the existing low-priority log-writer wakeups and occurs only after the
 recording window plus a one-second margin. If the scene stops producing capture
@@ -78,5 +82,5 @@ fallback classification, local latency, partial writes, ring overflow, clock res
 buffer mismatch, FIFO full, failed/late/reordered/missing callbacks, file-open/write
 failure and 1,800 sampled frames with all stages. Successful output passes the
 production importer, validator, Markdown and TSV summary; poisoned output fails.
-See [protocol](../docs/protocol.md) for deferred physical validation. This is a measurement path, not
-an optimization or a certified physical scanout profiler.
+`tools/bench.py build` and `live` do all of the above and record on a Vita; see the
+[protocol](../docs/protocol.md#device-sessions). This is a measurement path, not an optimization or a certified physical scanout profiler.

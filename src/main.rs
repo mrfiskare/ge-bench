@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use ge_bench::{
-    import_diagnostics, import_ge_gxm, import_live, import_log, import_replay, markdown, summarize,
-    Result, Run,
+    import_diagnostics, import_ge_gxm, import_live, import_log, import_replay, markdown, parity,
+    regressions, summarize, Result, Run,
 };
 use std::{
     env, fs,
@@ -13,6 +13,9 @@ const HELP: &str = "ge-bench commands:
   validate RUN.tsv
   report RUN.tsv [OTHER.tsv]             Markdown to stdout
   summary RUN.tsv                        versioned TSV to stdout
+  gate BEFORE.tsv AFTER.tsv PERCENT      fails if a metric got worse by more than PERCENT
+  parity VITA.tsv VITA3K.tsv             same ge-gxm cases passed on both; times not compared
+  merge OUT.tsv RUN.tsv...               repeated runs with identical metadata, as one
   import replay|capture|render|diagnostics|live|ge-gxm META.tsv INPUT.log OUT.tsv
   replay META.tsv EXECUTABLE DUMP MODE WARMUP_BATCHES SAMPLES RUNS OUT.tsv
   regression NATIVERES_ROOT              delegates existing corpus test
@@ -47,6 +50,40 @@ fn execute() -> Result<()> {
         ["report", p] => print!("{}", markdown(&load(p)?, None)?),
         ["report", p, q] => print!("{}", markdown(&load(p)?, Some(&load(q)?))?),
         ["summary", p] => print!("{}", summarize(&load(p)?)?.encode()),
+        ["gate", p, q, percent] => {
+            let percent = percent
+                .parse()
+                .map_err(|_| format!("expected a percentage: {percent}"))?;
+            let (judged, worse) = regressions(&load(p)?, &load(q)?, percent)?;
+            if !worse.is_empty() {
+                return Err(format!(
+                    "{} of {judged} metrics regressed by more than {percent}%:\n  {}",
+                    worse.len(),
+                    worse.join("\n  ")
+                ));
+            }
+            println!("PASS: none of {judged} metrics regressed by more than {percent}%");
+        }
+        ["parity", p, q] => {
+            let n = parity(&load(p)?, &load(q)?)?;
+            println!(
+                "PASS: the same {n} ge-gxm cases completed on both platforms; timings not compared"
+            );
+        }
+        ["merge", out, first, rest @ ..] => {
+            let mut all = load(first)?;
+            for p in rest {
+                let run = load(p)?;
+                if run.meta != all.meta {
+                    return Err(format!("{p}: metadata differs from {first}"));
+                }
+                if run.records.iter().any(|r| r.kind == "event") {
+                    return Err("recordings with events cannot be merged".into());
+                }
+                all.records.extend(run.records);
+            }
+            save(out, &all)?;
+        }
         [command @ ("fixture" | "fixture-suite" | "patch-test"), root, out] => {
             let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
             let core = root.join("core").to_string_lossy().replace('\\', "/");

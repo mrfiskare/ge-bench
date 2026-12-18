@@ -541,3 +541,98 @@ fn traversal_and_resource_snapshots_keep_their_units_and_aggregation() {
         .unwrap()
         .contains("render.fragment_kept.mean"));
 }
+
+#[test]
+fn live_clock_readings_must_match_metadata() {
+    let mut r = base();
+    r.meta.insert("boundary".into(), "display-setbuf".into());
+    r.meta.insert("cpu_mhz".into(), "444".into());
+    let events = "gb1\tgame\t1\t1\ngb1\tend\t0\t0\n";
+    assert!(import_live(&mut r.clone(), &format!("env\tcpu_mhz\t444\t444\n{events}")).is_ok());
+    for (row, reason) in [
+        ("env\tcpu_mhz\t333\t444\n", "changed during"),
+        ("env\tcpu_mhz\t333\t333\n", "not as in"),
+        ("env\tcolour\t1\t1\n", "malformed"),
+    ] {
+        let error = import_live(&mut r.clone(), &format!("{row}{events}")).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+fn timed(values: &[(&str, &str, f64, &str)]) -> Run {
+    let mut r = base();
+    for (kind, name, value, unit) in values {
+        r.records.push(Record::new(
+            kind,
+            name,
+            Some(*value),
+            unit,
+            "test",
+            "test",
+            "-",
+        ));
+    }
+    r
+}
+
+#[test]
+fn gate_judges_direction_and_threshold() {
+    let before = timed(&[("duration", "draw", 10., "ms")]);
+    for (value, allowed, failures) in [(10.4, 5., 0), (10.6, 5., 1), (5., 0., 0), (10., 0., 0)] {
+        let after = timed(&[("duration", "draw", value, "ms")]);
+        let (judged, worse) = regressions(&before, &after, allowed).unwrap();
+        assert_eq!((judged, worse.len()), (1, failures), "{value} {allowed}");
+    }
+    // Frame rates are worse when they fall: 60 to 30 FPS.
+    let cadence = |gap: f64| {
+        let mut r = base();
+        r.records = (0..5)
+            .map(|i| event("native", 1. + i as f64 * gap, &i.to_string()))
+            .collect();
+        r
+    };
+    let (_, worse) = regressions(&cadence(16_667.), &cadence(33_333.), 5.).unwrap();
+    assert!(worse.iter().any(|w| w.starts_with("native.interval_fps")));
+    assert!(regressions(&cadence(33_333.), &cadence(16_667.), 5.)
+        .unwrap()
+        .1
+        .is_empty());
+}
+
+#[test]
+fn gate_rejects_what_it_cannot_judge() {
+    let run = timed(&[("duration", "draw", 10., "ms")]);
+    assert!(regressions(&run, &run, -1.).is_err());
+    assert!(regressions(&run, &run, f64::NAN).is_err());
+    let bytes = timed(&[("counter", "copied", 10., "bytes")]);
+    assert!(regressions(&bytes, &bytes, 5.).is_err());
+    let mut absent = run.clone();
+    absent.records[0].value = None;
+    assert_eq!(
+        regressions(&run, &absent, 5.).unwrap_err(),
+        "the runs have no metric that can be judged"
+    );
+}
+
+#[test]
+fn parity_compares_cases_not_times() {
+    let log = |us: u32| {
+        format!("CASE 1 rectangle scale=2 mismatches=0 rc=0 iterations=4 elapsed_us={us}\nSUITE cases=1 failed=0\n")
+    };
+    let mut vita = base();
+    vita.meta
+        .insert("boundary".into(), "render-readback".into());
+    let mut emulator = vita.clone();
+    emulator.meta.insert("platform".into(), "vita3k".into());
+    import_ge_gxm(&mut vita, &log(8000)).unwrap();
+    import_ge_gxm(&mut emulator, &log(80)).unwrap();
+    assert_eq!(parity(&vita, &emulator).unwrap(), 1);
+    assert!(parity(&vita, &vita).is_err());
+    let mut other = emulator.clone();
+    other
+        .meta
+        .insert("ge_gxm.case_2.iterations".into(), "4".into());
+    assert!(parity(&vita, &other).is_err());
+    emulator.meta.insert("package".into(), "other".into());
+    assert!(parity(&vita, &emulator).is_err());
+}

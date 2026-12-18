@@ -6,9 +6,25 @@ A small, reproducible benchmark and regression toolkit that separates PSP game p
 
 **Measure first. Optimize what matters.**
 
-**Status: SOFTWARE COMPLETE — HARDWARE VALIDATION DEFERRED.** Std-only Rust library/CLI,
-repeatable NativeRes replay benchmarking, deterministic tests and CI, offline adapters, and an optional
-feature-gated NativeRes raw-measurement patch. No unfinished sibling interfaces are required.
+**Status: working on the host, in Vita3K and on a physical Vita, measured so far with generated scenes only.**
+Real games and the latency of the physical display have not been measured. ge-bench is a Rust library and CLI
+without dependencies, an optional recorder patch for NativeRes, and one script that runs everything on a device.
+
+## Quick start on a Vita or in Vita3K
+
+```sh
+python tools/bench.py doctor                          # what is ready, and what is missing
+python tools/bench.py build                           # device helpers and the NativeRes recorder
+python tools/bench.py gxm --on both --runs 2          # ge-gxm suite on the Vita and in Vita3K
+python tools/bench.py live --scene fps60 --scene heavy  # record NativeRes presenting generated scenes
+python tools/bench.py overhead                        # stock Adrenaline, NativeRes and the recorder compared
+```
+
+Nobody has to touch the Vita. `live` and `overhead` install their plugins for the session and then put the
+console back as it was; `restore` does that after an interruption. Reports go to `local/runs/`.
+The Vita is reached through [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion), and the emulator
+is the official build that [ge-gxm](https://github.com/mrfiskare/ge-gxm) pins; check both out next to this
+repository. The [protocol](docs/protocol.md#device-sessions) says what a session changes and how to read the results.
 
 ## Purpose
 
@@ -35,7 +51,7 @@ The ecosystem draws PSP games at the Vita's native 960×544 with GXM, alongside 
 | Repository | Role | Status |
 |---|---|---|
 | [ge-gxm](https://github.com/mrfiskare/ge-gxm) | PSP GE → Vita GXM translation core | In development |
-| **ge-bench** (this repository) | Baselines, profiling and regression measurements | Software verified; hardware deferred |
+| **ge-bench** (this repository) | Baselines, profiling and regression measurements | Working; generated scenes only |
 | [adrenaline-native-res](https://github.com/mrfiskare/adrenaline-native-res) | Integration fork of NativeRes; the final product | Fork · integration planned |
 | [ge-capture](https://github.com/mrfiskare/ge-capture) | Low-overhead, faithful live GE capture and transport | Planned · scaffold only |
 | [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | Planned · scaffold only |
@@ -88,14 +104,16 @@ See the [requirements matrix](docs/acceptance.md) and [optimization coverage](do
   It also records existing capture/copy/queue/recorder timings and copy bytes, buffers during measurement,
   and exports afterward. No renderer behavior changes are included.
 
-If you have a Vita of your own, ge-vita-companion can
-[fetch its logs for import](docs/protocol.md#optional-transport-ge-vita-companion); nothing here requires it.
+- **Regression gate:** `gate BEFORE AFTER PERCENT` fails if a cadence or a stage got worse by more than
+  `PERCENT`; `parity VITA VITA3K` checks that both completed the same ge-gxm cases, without comparing their times.
+  [How the other repositories use these](docs/adapters.md#use-from-the-other-repositories).
+
+Only the device commands need a Vita, Vita3K or the SDKs. The tests and CI do not.
 
 Start with the [measurement protocol](docs/protocol.md), [source inventory](docs/sources.md),
 [schema](docs/schema.md), [adapters](docs/adapters.md) and [verification record](docs/verification.md).
 The actual patch passes host export/import/report tests and enabled/disabled Vita/PSP builds.
-Physical scheduling, overhead, scanout and full-system performance are deferred to final NativeRes
-integration. No maintainer-operated device testing is required for standalone ge-bench development.
+What was measured on a physical Vita, and what was not, is in the verification record.
 
 ## Acceptance criteria
 

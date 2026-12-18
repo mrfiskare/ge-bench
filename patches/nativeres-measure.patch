@@ -47,6 +47,13 @@ diff --git a/vita/src/capture.rs b/vita/src/capture.rs
 diff --git a/vita/src/display_hooks.rs b/vita/src/display_hooks.rs
 --- a/vita/src/display_hooks.rs
 +++ b/vita/src/display_hooks.rs
+@@ -329,4 +329,6 @@
+     SHOWED_SONY.store(!ours, Relaxed);
+     if ours {
++        // The first-start chooser pauses the game: an unattended recording would wait for ever.
++        #[cfg(not(feature = "bench-measure"))]
+         crate::options_screen::first_start(screen.savestate_screen);
+     }
 @@ -429,4 +429,12 @@
      let next: DisplayQueueAddEntry = core::mem::transmute(DISPLAY_QUEUE_ADD_ENTRY.next());
 +    #[cfg(feature = "bench-measure")]

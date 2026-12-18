@@ -22,10 +22,15 @@ def run(args, **kw):
 revision = run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 assert revision == "5c03e693327a610ec3e5d043643c4cb1ef32e53b"
 patch = bench / "patches/nativeres-measure.patch"
-if not (root / "vita/src/bench_measure.rs").exists():
-    assert not run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout
-    run(["git", "apply", "--check", str(patch)])
-    run(["git", "apply", str(patch)])
+patched = sorted({line[6:].strip() for name in ("nativeres-measure.patch", "vitasdk-linker-compat.patch")
+                  for line in (bench / "patches" / name).read_text().splitlines() if line.startswith("--- a/")})
+changed = run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.splitlines()
+unexpected = [line for line in changed if line[3:] not in patched + ["vita/src/bench_measure.rs"]]
+assert not unexpected, unexpected
+# Start from the pinned files, so that an edited patch takes effect.
+run(["git", "checkout", "--", *patched])
+run(["git", "apply", "--check", str(patch)])
+run(["git", "apply", str(patch)])
 shutil.copyfile(bench / "patches/bench_measure.rs", root / "vita/src/bench_measure.rs")
 env = os.environ.copy()
 env["VITASDK"] = env.get("VITASDK", "/usr/local/vitasdk")

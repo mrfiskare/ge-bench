@@ -88,3 +88,39 @@ fn all_adapters_through_cli_reject_bad_inputs_and_roundtrip_outputs() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn merge_and_gate_work_through_the_cli() {
+    let dir = std::env::temp_dir().join(format!("ge-bench-merge-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let meta = std::fs::read_to_string(example("host-meta.tsv")).unwrap();
+    for (name, value) in [("a", "10"), ("b", "20"), ("slow", "30")] {
+        let row = format!("aggregate\tdraw\t{value}\tms\ttest\ttest\t-\n");
+        std::fs::write(file(name), format!("{}\n{row}", meta.trim_end())).unwrap();
+    }
+    let run = |args: &[&str]| cli().args(args).output().unwrap();
+    assert!(run(&["merge", &file("ab"), &file("a"), &file("b")])
+        .status
+        .success());
+    let merged = run(&["summary", &file("ab")]);
+    assert!(String::from_utf8(merged.stdout)
+        .unwrap()
+        .contains("draw.mean\t15\tms"));
+    assert!(run(&["gate", &file("ab"), &file("ab"), "0"])
+        .status
+        .success());
+    assert!(!run(&["gate", &file("ab"), &file("slow"), "5"])
+        .status
+        .success());
+    std::fs::write(
+        file("other"),
+        meta.replace("480x272", "960x544")
+            .replace("uncontrolled", "na"),
+    )
+    .unwrap();
+    assert!(!run(&["merge", &file("x"), &file("a"), &file("other")])
+        .status
+        .success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
