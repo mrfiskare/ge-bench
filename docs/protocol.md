@@ -231,7 +231,8 @@ Future lab evidence to retain in the consolidated session:
 - [ ] Check proposed system goals (95% average/cadence, 90% low, ≤one game frame
       added latency) only with matched full-system evidence. These remain targets.
 
-Vita3K was investigated: the available source leaves sceCompatStart,
+Vita3K was investigated: official build 4691 (`8041ef142`), the one this ecosystem
+uses, leaves sceCompatStart,
 sceCompatReadShared32 and sceCompatLCDCSync unimplemented. This NativeRes plugin
 depends on Adrenaline/ScePspemu, so it has no supported standalone Vita3K execution
 path. No emulator/device performance is claimed; host platform-call tests and real
