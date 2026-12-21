@@ -11,6 +11,8 @@ python tools/bench.py build        # once, and after changes in device/ or patch
 python tools/bench.py gxm --rebuild          # ge-gxm suite on the Vita and in Vita3K
 python tools/bench.py live --scene heavy     # NativeRes on the Vita
 python tools/bench.py overhead               # stock Adrenaline against NativeRes
+python tools/bench.py games-check            # what is missing before real games can run unattended
+python tools/bench.py games                  # real games, stock against NativeRes; see docs/real-games.md
 python tools/bench.py compare BEFORE AFTER   # run names, as in "run" of a result or from "runs"
 ```
 
@@ -34,6 +36,8 @@ To judge a change: measure, protect that run with `keep`, make the change, measu
 - One run of a build is not evidence of a small change. Repeat with `--runs`.
 - Do not wake or unlock the Vita, read its firmware or clocks, or clean up after a killed session yourself. The
   commands do all of that. Never edit the Vita's taiHEN config by hand.
+- `games` and `launch-test` exit with 4 and `"continues": true` when the Vita froze and only the power button helps.
+  Ask for that, then run the same command again. `games-restore` gives up and cleans the Vita.
 - If the Vita stays unreachable, say that it may need to be switched on. That is the only thing left to a person.
 - Old results are deleted after each measurement, except the newest 10 of each kind and those marked with `keep`.
 - `local/` and `target/` are ignored by Git. Never commit logs, addresses or personal paths.

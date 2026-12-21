@@ -5,9 +5,16 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use nativeres_core::{log_ring::LogRing, report::TextBuffer};
 
-const WARMUP_US: u64 = 30_000_000;
-const SAMPLE_US: u64 = 30_000_000;
+/// Window of the recording that starts by itself with the first flip.
+static WARMUP_US: AtomicU32 = AtomicU32::new(30_000_000);
+static SAMPLE_US: AtomicU32 = AtomicU32::new(30_000_000);
 static START: AtomicU64 = AtomicU64::new(0);
+/// A start that is never reached: nothing is sampled while the recorder is being armed.
+const NEVER: u64 = u64::MAX / 2;
+/// The last obeyed request, only for the writer thread.
+static ARMED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// Bytes lost before the current recording.
+static LOST_BEFORE: AtomicU32 = AtomicU32::new(0);
 static GAME: LogRing<{ 256 * 1024 }> = LogRing::new();
 static DISPLAY: LogRing<{ 256 * 1024 }> = LogRing::new();
 static STAGES: LogRing<{ 512 * 1024 }> = LogRing::new();
@@ -45,7 +52,21 @@ static TAIL: AtomicU32 = AtomicU32::new(0);
 
 fn sampling(now: u64) -> bool {
     let start = START.load(Ordering::Acquire);
-    start != 0 && now >= start + WARMUP_US && now < start + WARMUP_US + SAMPLE_US
+    let first = start + WARMUP_US.load(Ordering::Relaxed) as u64;
+    start != 0 && now >= first && now < first + SAMPLE_US.load(Ordering::Relaxed) as u64
+}
+
+/// When the current recording is over, with a second for late callbacks. 0 before the first flip.
+fn over() -> u64 {
+    match START.load(Ordering::Acquire) {
+        0 => 0,
+        start => {
+            start
+                + WARMUP_US.load(Ordering::Relaxed) as u64
+                + SAMPLE_US.load(Ordering::Relaxed) as u64
+                + 1_000_000
+        }
+    }
 }
 
 fn append<const N: usize>(ring: &LogRing<N>, kind: &str, time: u64, id: u32) {
@@ -199,11 +220,15 @@ pub fn presented(buffer: u32, now: u64) {
 /// Existing low-priority log writer only. No storage I/O during warmup/sampling.
 /// Called on its existing wakeups; no new thread, sockets, or runtime dependency.
 pub fn save(now: u64) {
-    let start = START.load(Ordering::Acquire);
-    if start == 0
-        || now < start + WARMUP_US + SAMPLE_US + 1_000_000
-        || SAVED.swap(1, Ordering::AcqRel) != 0
-    {
+    let recording = SAVED.load(Ordering::Acquire) == 0;
+    // A request may replace the recording that starts by itself, but never one that was asked for.
+    let asked = START.load(Ordering::Acquire) != 0
+        && ARMED.iter().any(|word| word.load(Ordering::Relaxed) != 0);
+    if !(recording && asked) && arm(now) {
+        return;
+    }
+    let over = over();
+    if over == 0 || now < over || SAVED.swap(1, Ordering::AcqRel) != 0 {
         return;
     }
     // Missing in-window callbacks invalidate completeness, without guessing a drop count.
@@ -241,7 +266,7 @@ pub fn save(now: u64) {
         failed |= !drain(fd, &GAME);
         failed |= !drain(fd, &STAGES);
         failed |= !drain(fd, &DISPLAY);
-        let lost = GAME.dropped() as u64 + DISPLAY.dropped() as u64 + STAGES.dropped() as u64;
+        let lost = dropped().wrapping_sub(LOST_BEFORE.load(Ordering::Relaxed));
         if failed || lost != 0 || CLOCK_ERROR.load(Ordering::Relaxed) != 0 {
             // Deliberately rejected by ge-bench, even if preceding rows were readable.
             let error = b"gb1\terror\t0\t0\n";
@@ -258,6 +283,103 @@ pub fn save(now: u64) {
             CLOCK_ERROR.load(Ordering::Relaxed)
         ));
     }
+}
+
+fn dropped() -> u32 {
+    GAME.dropped()
+        .wrapping_add(DISPLAY.dropped())
+        .wrapping_add(STAGES.dropped())
+}
+
+fn discard<const N: usize>(ring: &LogRing<N>) {
+    loop {
+        let length = ring.pending().len();
+        if length == 0 {
+            return;
+        }
+        ring.consume(length);
+    }
+}
+
+/// Writer thread only. `bench.arm` holds "TOKEN WARMUP SAMPLE\n": 16 hexadecimal digits and two
+/// five-digit times in milliseconds. A new token discards what was recorded and starts again now.
+/// The output file then says "armed" until the recording replaces it.
+fn arm(now: u64) -> bool {
+    let mut bytes = [0u8; 32];
+    // Safe: fixed NUL-terminated paths and a buffer of the given size.
+    let read = unsafe {
+        let fd = crate::sys::sceIoOpen(
+            b"ux0:data/nativeres/bench.arm\0".as_ptr(),
+            crate::sys::SCE_O_RDONLY,
+            0,
+        );
+        if fd < 0 {
+            return false;
+        }
+        let read = crate::sys::sceIoRead(fd, bytes.as_mut_ptr() as *mut _, bytes.len() as u32);
+        crate::sys::sceIoClose(fd);
+        read
+    };
+    let Some((token, warmup, sample)) = (read == 29).then(|| parse(&bytes)).flatten() else {
+        return false;
+    };
+    if ARMED
+        .iter()
+        .zip(token)
+        .all(|(old, new)| old.load(Ordering::Relaxed) == new)
+    {
+        return false;
+    }
+    // Producers stop first; they are lock-free, so one record in progress can still arrive below.
+    START.store(NEVER, Ordering::Release);
+    for (old, new) in ARMED.iter().zip(token) {
+        old.store(new, Ordering::Relaxed);
+    }
+    let fd = unsafe {
+        crate::sys::sceIoOpen(
+            b"ux0:data/nativeres/bench.tsv\0".as_ptr(),
+            crate::sys::SCE_O_WRONLY | crate::sys::SCE_O_CREAT | crate::sys::SCE_O_TRUNC,
+            0o666,
+        )
+    };
+    let acknowledged = fd >= 0
+        && unsafe {
+            write_all(fd, b"armed\t") && write_all(fd, &bytes[..16]) && write_all(fd, b"\n")
+        };
+    if fd >= 0 {
+        unsafe { crate::sys::sceIoClose(fd) };
+    }
+    discard(&GAME);
+    discard(&STAGES);
+    discard(&DISPLAY);
+    LOST_BEFORE.store(dropped(), Ordering::Relaxed);
+    for [low, high] in &CLOCKS {
+        low.store(u32::MAX, Ordering::Relaxed);
+        high.store(0, Ordering::Relaxed);
+    }
+    CLOCK_READS.store(0, Ordering::Relaxed);
+    HAVE_NATIVE.store(0, Ordering::Relaxed);
+    CLOCK_ERROR.store(!acknowledged as u32, Ordering::Relaxed);
+    WARMUP_US.store(warmup * 1000, Ordering::Relaxed);
+    SAMPLE_US.store(sample * 1000, Ordering::Relaxed);
+    SAVED.store(0, Ordering::Release);
+    // From before the acknowledgement: the PC counts from the last time it saw none.
+    START.store(now, Ordering::Release);
+    true
+}
+
+fn parse(bytes: &[u8]) -> Option<([u32; 4], u32, u32)> {
+    let number =
+        |text: &[u8], radix| u32::from_str_radix(core::str::from_utf8(text).ok()?, radix).ok();
+    if bytes[16] != b' ' || bytes[22] != b' ' || bytes[28] != b'\n' {
+        return None;
+    }
+    let mut token = [0; 4];
+    for (word, text) in token.iter_mut().zip(bytes[..16].chunks(4)) {
+        *word = number(text, 16)?;
+    }
+    let (warmup, sample) = (number(&bytes[17..22], 10)?, number(&bytes[23..28], 10)?);
+    (token != [0; 4] && (1..=60_000).contains(&sample)).then_some((token, warmup, sample))
 }
 
 unsafe fn drain<const N: usize>(fd: i32, ring: &LogRing<N>) -> bool {

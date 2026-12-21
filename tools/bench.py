@@ -8,6 +8,9 @@
   bench.py gxm [--on vita|vita3k|both]     measure the ge-gxm conformance suite
   bench.py live [--scene NAME ...]         record NativeRes presenting generated PSP scenes
   bench.py overhead                        stock Adrenaline, NativeRes and the recorder compared
+  bench.py games [--game G] [--runs N]     real games, stock against NativeRes, without anyone watching
+  bench.py launch-test                     only how reliably they start
+  bench.py games-check | games-learn GAME | games-restore   prepare for it, and clean up after it
   bench.py compare BEFORE AFTER            fail if AFTER regressed; takes names from "runs"
   bench.py runs | keep RUN | clean         list results, protect one from cleanup, clean up now
   bench.py restore                         undo an interrupted live session (done automatically, too)
@@ -46,6 +49,7 @@ DEVICE = ROOT / "target/device"
 PLUGIN = ROOT / "target/native-builds/on-adrenaline-native-res.suprx"
 NATIVERES = "5c03e693327a610ec3e5d043643c4cb1ef32e53b"
 COMPANION = Path(os.environ.get("GE_VITA_COMPANION") or ROOT.parent / "ge-vita-companion").resolve()
+GAMES_STATE, GAMES_CONFIG = LOCAL / "games-session.json", LOCAL / "games.json"
 GXM = Path(os.environ.get("GE_GXM") or ROOT.parent / "ge-gxm").resolve()
 SESSION = LOCAL / "live-session.json"
 NOT_RUN, BUSY = 4, 5
@@ -247,6 +251,8 @@ def vita_env(reload=False):
 def prepare_vita():
     """Make sure that the Vita is there, and that no interrupted session is left on it."""
     vita("status")
+    if GAMES_STATE.is_file():
+        raise Failure("a session of real games is not finished: run games again, or games-restore")
     if SESSION.is_file():
         say("Undoing an interrupted live session")
         restore()
@@ -986,6 +992,205 @@ def gameplay(args):
     return finish(directory, **trial, ok=True, checkpoints_verified=not (args.attach or args.through))
 
 
+# --- real games, unattended -------------------------------------------------------------------
+
+def games_config():
+    """The owner's private choices: which plugins and games there are, and whether the Vita may be restarted."""
+    try:
+        config = json.loads(GAMES_CONFIG.read_text(encoding="utf-8"))
+        known = set(config) <= {"auto_restart", "savestates", "profiles", "games"}
+        profiles, chosen = config["profiles"], config["games"]
+        if not (known and isinstance(config.get("auto_restart", False), bool)
+                and isinstance(config.get("savestates", True), bool) and "stock" in profiles
+                and not profiles["stock"] and set(chosen) <= set(game_books()) and chosen
+                and all(set(p) <= {"plugin", "recorder"} for p in profiles.values())
+                and all(set(g) <= {"launch", "path", "route"} for g in chosen.values())):
+            raise ValueError("unexpected contents")
+        for game in chosen.values():
+            if game.get("launch", "xmb") not in ("xmb", "helper") or (game.get("launch") == "helper" and "path" not in game):
+                raise ValueError("launch is xmb, or helper with a path")
+    except FileNotFoundError as error:
+        raise Failure("write local/games.json first; see docs/real-games.md", 2) from error
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Failure(f"local/games.json: {error}", 2) from error
+    return config
+
+
+def games_transport(config):
+    """The owner's vitactl config plus exactly what such a session changes."""
+    import games
+    base = Path(os.environ.get("VITACTL_CONFIG") or COMPANION / "tools/vita-config.json")
+    own = json.loads(base.read_text(encoding="utf-8")) if base.is_file() else {}
+    own["write_roots"] = [*own.get("write_roots", [WORK + "/"]), *games.WRITE_ROOTS, f"{PLUGINS}/vitactl_psp.prx",
+                          *(f"{PLUGINS}/vitactl-psp.{n}" for n in ("request", "claimed", "status"))]
+    own["allowed_titleids"] = [*own.get("allowed_titleids", ["VITACT001"]), "PSPEMUCFW"]
+    own["allowed_psp_paths"] = [g["path"] for g in config["games"].values() if "path" in g]
+    LOCAL.mkdir(exist_ok=True)
+    path = LOCAL / "vitactl-games.json"
+    path.write_text(json.dumps(own, indent=2), encoding="utf-8")
+    return path
+
+
+def games_tools(config):
+    """The console, the pictures and the installer, all bound to this Vita."""
+    import games
+    transport = games_transport(config)
+    console = games.Console(lambda *a, timeout: vita(*a, timeout=timeout, config=transport), LOCAL / "games-scratch",
+                            auto_restart=config.get("auto_restart", False), say=say)
+    return console, games.References(LOCAL / "references")
+
+
+def games_setup(console, state):
+    import games
+
+    def save(deployment):
+        state["deployment"] = deployment
+        save_games(state)
+    return games.Setup(console, DEVICE / "gebench_guard.suprx", lambda: vita_env(reload=True), save)
+
+
+def save_games(state):
+    temporary = GAMES_STATE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temporary.replace(GAMES_STATE)
+
+
+def games_missing(config, chosen, profiles, references, learning=False, launch_only=False):
+    """What has to be there before anything is started."""
+    import games
+    missing = [f"{p.name}: run bench.py build" for p in (DEVICE / "gebench_guard.suprx", DEVICE / "envprobe.vpk")
+               if not p.is_file()]
+    for name in profiles:
+        plugin = config["profiles"][name].get("plugin")
+        if name != "stock" and not (plugin and Path(plugin).is_file()):
+            missing.append(f"plugin of the profile {name}")
+    for name in () if learning else chosen:
+        game, wanted = config["games"][name], []
+        if game.get("launch", "xmb") == "xmb":
+            wanted = [s.get("see") or s.get("seek") for s in game.get("route", games.XMB_ROUTE) if "press" not in s or "seek" in s]
+        steps = [s for s in json.loads(game_books()[name].read_bytes())["steps"] if "checkpoint" in s and "judge" not in s]
+        wanted += [f"GAME/{s['checkpoint']}" for s in steps[:1 if launch_only else None]]
+        missing += [f"picture of {w}: run games-learn {name}" for w in (w.replace("GAME/", f"{name}/") for w in wanted)
+                    if not references.of(w)]
+    return missing
+
+
+def games_check(_args):
+    """Everything that can be known without touching the Vita's files."""
+    config = games_config()
+    console, references = games_tools(config)
+    missing = games_missing(config, config["games"], config["profiles"], references)
+    online = console.answers(0)
+    if online and vita("version")["response"] != "vitacompanion 1.12":
+        missing.append("timed input has been tried with VitaCompanion 1.12 only")
+    return {"ready": online and not missing, "vita_online": online, "missing": missing,
+            "auto_restart": console.auto_restart, "unfinished_session": GAMES_STATE.is_file()}
+
+
+def games_command(args):
+    """Measure or launch-test the chosen games in the chosen setups. Continues an interrupted session."""
+    import games
+    config = games_config()
+    learning, launch_only = args.command == "games-learn", args.command == "launch-test"
+    chosen, profiles = args.game or list(config["games"]), args.profile or (["stock"] if learning else list(config["profiles"]))
+    if not set(chosen) <= set(config["games"]) or not set(profiles) <= set(config["profiles"]):
+        raise Failure("that game or profile is not in local/games.json", 2)
+    console, references = games_tools(config)
+    missing = games_missing(config, chosen, profiles, references, learning, launch_only)
+    if missing:
+        raise Failure("not ready: " + "; ".join(missing), NOT_RUN, missing=missing)
+    identity = {"command": args.command, "games": chosen, "profiles": profiles, "runs": args.runs,
+                "savestates": config.get("savestates", True), "launches": {name: config["games"][name] for name in chosen},
+                "packages": {n: sha256(config["profiles"][n]["plugin"]) for n in profiles if n != "stock"},
+                "playbooks": {n: sha256(game_books()[n]) for n in chosen}}
+    if GAMES_STATE.is_file():
+        state = json.loads(GAMES_STATE.read_text(encoding="utf-8"))
+        if state["identity"] != identity:
+            raise Failure("another session is not finished: repeat its command, or run games-restore", 2,
+                          unfinished=state["identity"])
+        say(f"Continuing after {len(state['results'])} of {len(state['plan'])} trials")
+        vita("status")
+    else:
+        prepare_vita()
+        state = {"identity": identity, "run": new_run(args.command).name, "deployment": None, "results": [], "env": {}, "savestates": {},
+                 "plan": games.order(chosen, profiles, args.runs)}
+        save_games(state)
+    directory = RUNS / state["run"]
+    setup = games_setup(console, state)
+
+    def use(profile):
+        say(f"Setup: {profile}")
+        state["env"][profile] = setup.use(config["profiles"][profile].get("plugin"))
+        save_games(state)
+
+    def run_one(item):
+        own = directory / f"{len(state['results']) + 1:02}-{item['game']}-{item['profile']}"
+        say(f"{item['game']}, {item['profile']}, run {item['run']}")
+        watch = (console, references, item["game"], own)
+        watcher = games.Teacher(*watch, say=say) if learning else games.Watcher(*watch)
+        book, key = playbook_of(item["game"]), f"{item['game']}/{item['profile']}"
+
+        def note(slot):
+            state["savestates"][key] = slot
+            save_games(state)
+        shortcut = games.Shortcut(lambda: setup.free_slot(state["deployment"]), note, state["savestates"].get(key)) \
+            if config.get("savestates", True) and not learning else None
+        result = games.trial(console, watcher, book, config["games"][item["game"]], config["profiles"][item["profile"]],
+                             own, launch_only=launch_only, shortcut=shortcut)
+        say(f"  {result['outcome']}" + (f": {result['error']}" if "error" in result else ""))
+        return result
+
+    try:
+        if state["deployment"] is None:
+            setup.begin(LOCAL / "vita-backup" / state["run"])
+        else:
+            console.close()
+        results = games.session(state, lambda: save_games(state), run_one, use)
+        setup.end(state["deployment"])
+    except games.NeedsPerson as error:
+        raise Failure(str(error), NOT_RUN, run=state["run"], done=len(state["results"]), planned=len(state["plan"]),
+                      continues=True) from error
+    except games.GameError as error:
+        if state["deployment"] is None:  # refused before anything was changed
+            GAMES_STATE.unlink()
+            raise Failure(str(error), error.code) from error
+        raise Failure(f"{error}. The Vita still has the test plugins: run the command again, or games-restore",
+                      error.code, run=state["run"]) from error
+    GAMES_STATE.unlink()
+    summary = games.summarize(results)
+    (directory / "report.md").write_text(games.markdown(summary), encoding="utf-8", newline="\n")
+    good = all(r["outcome"] == games.PASSED for r in results)
+    result = finish(directory, platform="vita", ok=good, identity=identity, env=state["env"], summary=summary,
+                    trials=results, report=short(directory / "report.md"))
+    if not good:
+        raise Failure("some trials did not pass; see outcomes", 1, run=directory.name, summary=summary,
+                      report=result["report"])
+    return {"run": directory.name, "summary": summary, "report": result["report"]}
+
+
+def playbook_of(name):
+    import playbook
+    return playbook.validate(json.loads(game_books()[name].read_bytes()))
+
+
+def games_restore(_args):
+    """Take everything of an unfinished session off the Vita, and forget the session."""
+    import games
+    if not GAMES_STATE.is_file():
+        return {"restored": False, "detail": "nothing to restore"}
+    state = json.loads(GAMES_STATE.read_text(encoding="utf-8"))
+    vita("status")
+    if state["deployment"]:
+        console, _ = games_tools(games_config())
+        try:
+            console.close()
+            games_setup(console, state).end(state["deployment"])
+        except games.GameError as error:
+            raise Failure(str(error), error.code) from error
+    GAMES_STATE.unlink()
+    return {"restored": True, "finished_trials": len(state["results"]), "run": state["run"]}
+
+
 # --- results ----------------------------------------------------------------------------------
 
 def stored_runs():
@@ -1011,8 +1216,9 @@ def find_run(text):
 def clean(keep=KEEP_RUNS):
     """Delete old runs: of each kind, all but the newest good and the newest failed ones."""
     removed, seen = [], {}
+    unfinished = json.loads(GAMES_STATE.read_text(encoding="utf-8"))["run"] if GAMES_STATE.is_file() else None
     for run in stored_runs():
-        if run["kept"]:
+        if run["kept"] or run["run"] == unfinished:
             continue
         kind = run["name"], run["ok"]
         seen[kind] = seen.get(kind, 0) + 1
@@ -1156,6 +1362,19 @@ def main():
     q = add("gameplay-compare", gameplay_compare, "compare compatible commercial GB1 recorder windows")
     q.add_argument("before")
     q.add_argument("after")
+    add("games-check", games_check, "what is still missing before real games can run unattended")
+    for name, text in (("games", "measure real games in every setup, unattended"),
+                       ("launch-test", "start real games repeatedly and count what goes wrong"),
+                       ("games-learn", "show each screen of a game's route once, by answering files")):
+        q = add(name, games_command, text, True)
+        q.add_argument("--profile", action="append", help="a profile of local/games.json; repeatable")
+        if name == "games-learn":
+            q.add_argument("game", nargs=1)
+            q.set_defaults(runs=1)
+        else:
+            q.add_argument("--game", action="append", help="a game of local/games.json; repeatable; default all")
+            q.add_argument("--runs", type=int, default=3 if name == "games" else 5, help="trials of each game and setup")
+    add("games-restore", games_restore, "take an unfinished session of real games off the Vita", True)
     q = add("compare", compare, "fail if the later run regressed")
     q.add_argument("before")
     q.add_argument("after")

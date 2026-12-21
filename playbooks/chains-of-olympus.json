@@ -13,6 +13,6 @@
     {"checkpoint": "gameplay-started", "not_before_ms": 50000, "expect": "Character controllable at the agreed starting location with HUD and no modal. The ten-second down route is safe and will not save or change settings."},
     {"ms": 5000, "window": "stationary-gameplay"},
     {"ms": 10000, "target": "left-stick", "axes": [128, 255], "window": "moving-gameplay"},
-    {"checkpoint": "movement-observed", "expect": "The character responded to the stick and stopped on release; note route, HUD, defects and divergence. No game data was intentionally changed."}
+    {"checkpoint": "movement-observed", "judge": "moved", "expect": "The character responded to the stick and stopped on release; note route, HUD, defects and divergence. No game data was intentionally changed."}
   ]
 }

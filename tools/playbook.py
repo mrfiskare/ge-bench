@@ -31,13 +31,14 @@ def validate(book):
         if not isinstance(step, dict):
             raise PlaybookError("invalid playbook step")
         if "checkpoint" in step:
-            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms"} or not step.get("expect"):
+            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms", "judge"} or not step.get("expect"):
                 raise PlaybookError("checkpoint requires an expectation")
             delay, timeout = step.get("not_before_ms", 0), step.get("timeout_ms", 30000)
             after = step.get("after_action_ms", 0)
             if (not isinstance(step["expect"], str) or type(delay) is not int or not 0 <= delay <= 120000
                     or type(after) is not int or not 0 <= after <= 120000
-                    or type(timeout) is not int or not 1 <= timeout <= 120000):
+                    or type(timeout) is not int or not 1 <= timeout <= 600000
+                    or step.get("judge") not in (None, "moved")):
                 raise PlaybookError("invalid checkpoint timing or expectation")
             label = step["checkpoint"]
         else:

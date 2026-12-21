@@ -112,6 +112,11 @@ static void measure(const char *token, char mode) {
     sceIoClose(fd);
 }
 
+/* Newer PSPDEV releases pull abort() in with snprintf, and kernel libraries bring no _exit(). Never called. */
+__attribute__((weak, noreturn)) void _exit(int status) {
+    for (;;) sceKernelExitDeleteThread(status);
+}
+
 static int run(SceSize args, void *arg) {
     (void)args;
     (void)arg;

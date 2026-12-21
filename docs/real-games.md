@@ -1,0 +1,105 @@
+# Real games, unattended
+
+`bench.py` can launch a PSP game on the Vita, play to a fixed scene, measure it with stock Adrenaline and with
+NativeRes, and get the Vita back after a crash. Nobody has to watch.
+
+> **Status:** tested against a simulated Vita, and the device code compiles. It has not run on a real one yet.
+> The first session should be `launch-test` with stock only, with someone near the power button.
+
+## How a trial works
+
+1. Adrenaline starts from its own bubble. Game bubbles are not used.
+2. The test walks through the XMB to the game, then follows the game's [playbook](../playbooks).
+3. Before every button that matters it takes a picture of the screen and compares it with one it was shown earlier.
+   An unknown screen gets no input; the trial ends there and keeps the picture.
+4. During one 10-second button press it measures. Nothing is sent to the Vita meanwhile.
+5. It closes Adrenaline and checks that it is really gone.
+
+The eyes are `gebench_guard.suprx`, a small plugin from `device/guard` that loads next to Adrenaline. It works the
+same with and without NativeRes and hooks nothing.
+
+**Save states.** The first run of a game in a setup goes through the menus and has Adrenaline save a state just before
+the measured scene. The next runs load it from the XMB. A state contains the PSP half of NativeRes, so every setup
+gets its own, and none is kept after the session. Only free slots from 90 to 99 are used. If a load fails, that run
+is reported as failed and the next one takes the menus. `"savestates": false` turns this off.
+
+## Prepare
+
+Build once with `python tools/bench.py build`. Then write `local/games.json`, which Git ignores:
+
+```json
+{
+  "auto_restart": false,
+  "profiles": {
+    "stock": {},
+    "v0.4.0": {"plugin": "C:/builds/v040/on-adrenaline-native-res.suprx", "recorder": true},
+    "fork": {"plugin": "C:/builds/fork/on-adrenaline-native-res.suprx", "recorder": true}
+  },
+  "games": {"chains-of-olympus": {}, "underground-rivals": {}}
+}
+```
+
+- `recorder` says that the plugin was built with the recorder patch, as `scripts/ge-build-milestone.py` in the fork
+  does. Without it there are no native and fallback counts, only the picture rate. The published v0.4.0 file also
+  asks a question at the first game start, which would stop the test; the recorder build does not.
+- `auto_restart` allows the test to restart the Vita by itself when Adrenaline hangs. Leave it off unless the custom
+  firmware survives a restart (Enso). When it is off, the test stops and asks for a person instead.
+- A game can have `"launch": "helper"` with a `path` such as `ms0:/PSP/GAME/NAME/EBOOT.PBP` to use ge-vita-companion's
+  `psp-launch` instead of the XMB. That failed for both games
+  [in December 2026](commercial-game-benchmarks.md), so the XMB is the default.
+- `route` replaces the way through the XMB; `XMB_ROUTE` in `tools/games.py` shows the format.
+
+Then show the test each screen once:
+
+```sh
+python tools/bench.py games-learn chains-of-olympus
+```
+
+It saves a picture, names the file and waits for an answer file next to it. `{"result": "pass"}` means this is the
+screen, `next` presses the button once more, `wait` takes another picture, and `fail` stops. Where screens differ only
+in a highlighted line, or have a moving background, add `"region": [left, top, width, height]` in fractions of the
+screen. The test refuses a picture that it could confuse with another screen of the same game. An AI agent can do
+this by looking at the pictures. They stay in `local/references/`. If a screen looks different with NativeRes, repeat
+with `--profile fork`; a screen can have several pictures.
+
+## Run
+
+```sh
+python tools/bench.py games-check                                # what is still missing
+python tools/bench.py launch-test --profile stock --runs 5       # how reliably do the games start
+python tools/bench.py games --runs 3                             # measure every game in every setup
+```
+
+`games` writes `report.md` into its run directory, with every failed trial counted:
+
+| Column | Meaning |
+|---|---|
+| Picture changes/s | How often the displayed picture changed, sampled at each vblank in the same way in every setup. This is the number to compare with stock |
+| Slowest 5% of intervals | The 95th percentile of the time between two changes |
+| Native / repeated / fallback | What the recorder saw NativeRes display during the 5-second window |
+| Frames not taken, with reasons | The fork's own totals since the game started, if the build logs them |
+
+Each trial's directory holds a screenshot, the timeline, the recording and NativeRes's log. A screenshot is needed to
+judge whether a native picture is also right. All of it stays in `local/`.
+
+| Outcome | What was seen |
+|---|---|
+| `passed` | The whole route, and a valid measurement |
+| `launch-error` | Adrenaline did not start, or the guard in it did not |
+| `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
+| `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
+| `console-frozen` | The Vita itself stopped answering |
+| `did-not-close` | Measured, but Adrenaline had to be closed by a restart |
+| `plugin-missing` | NativeRes left no log, so the trial says nothing about it |
+| `skipped` | Not tried after two freezes of the same game in the same setup |
+
+## When something hangs
+
+Every wait has a limit. The test first closes Adrenaline, then restarts the Vita from the PC, and if the network is
+gone the guard restarts it when it has not heard from the PC for two minutes. Both restarts need `auto_restart`.
+If the whole system hangs, nothing but the power button helps: the command exits with code 4 and says so. Hold the
+button, start the Vita again and repeat the command. It continues after the failed trial.
+
+During a session the Vita holds a marked block in `ur0:tai/config.txt`, the guard, the plugin being tested and up to
+ten save states. All of it is removed at the end, and only that: lines that others add meanwhile stay.
+`games-restore` does the same after a session you do not want to continue. Game files and saved games are not touched.

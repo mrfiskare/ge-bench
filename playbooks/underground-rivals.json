@@ -15,6 +15,6 @@
     {"checkpoint": "race-started", "not_before_ms": 70000, "expect": "Countdown is over; the car is stationary and controllable at the start of the agreed race."},
     {"ms": 9000, "window": "stationary-race"},
     {"ms": 10000, "target": "cross", "window": "driving"},
-    {"checkpoint": "acceleration-observed", "expect": "The car accelerated in response to Cross and throttle was released; note the trajectory, HUD, defects and divergence. Do not finish the race or save."}
+    {"checkpoint": "acceleration-observed", "judge": "moved", "expect": "The car accelerated in response to Cross and throttle was released; note the trajectory, HUD, defects and divergence. Do not finish the race or save."}
   ]
 }
