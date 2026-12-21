@@ -20,6 +20,7 @@ The Vita is reached through ge-vita-companion (GE_VITA_COMPANION, default ../ge-
 the emulator is the official build pinned in ge-gxm (GE_GXM, default ../ge-gxm).
 """
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 import hashlib
 import json
@@ -27,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import statistics
 import struct
 import subprocess
@@ -155,7 +157,7 @@ def report(run, directory):
 
 # --- the Vita ---------------------------------------------------------------------------------
 
-def vita(*args, check=True, live=False):
+def vita(*args, check=True, live=False, timeout=None):
     """Run one vitactl command. Only live sessions may write outside its configured directories."""
     tool = COMPANION / "tools/vitactl.py"
     if not tool.is_file():
@@ -163,8 +165,11 @@ def vita(*args, check=True, live=False):
     env = os.environ.copy()
     if live:
         env["VITACTL_CONFIG"] = str(live_config())
-    done = subprocess.run([sys.executable, str(tool), *map(str, args)], cwd=ROOT, env=env,
-                          capture_output=True, text=True, encoding="utf-8")
+    try:
+        done = subprocess.run([sys.executable, str(tool), *map(str, args)], cwd=ROOT, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise Failure(f"vitactl {args[0]} timed out; device state may be unconfirmed", 3) from error
     try:
         result = json.loads(done.stdout)
     except ValueError:
@@ -629,6 +634,100 @@ def live(args):
     return {"recordings": recordings}
 
 
+def gameplay(args):
+    import playbook
+
+    try:
+        raw_book = args.playbook.read_bytes()
+        book = playbook.validate(json.loads(raw_book))
+    except (ValueError, playbook.PlaybookError) as error:
+        raise Failure(str(error), 2) from error
+    def device(*command, **kwargs):
+        return vita(*command, timeout=25, **kwargs)
+
+    device("status")
+    version = device("version")["response"]
+    title = device("app-info", args.titleid)
+    requirements = []
+    if version != "vitacompanion 1.12":
+        requirements.append("timed input has been reviewed for VitaCompanion 1.12 only")
+    if not title["launch_allowed"]:
+        requirements.append("title is outside the configured VitaCompanion allowlist")
+    if SESSION.is_file():
+        requirements.append("a synthetic session journal exists; inspect it before running gameplay")
+    if args.check:
+        return {"game": book["game"], "ready": not requirements, "requirements": requirements,
+                "service": version}
+    if not args.idle:
+        raise Failure("confirm the Vita is at an idle, unlocked LiveArea with --idle", 2)
+    if requirements:
+        raise Failure("; ".join(requirements), NOT_RUN)
+
+    runs = LOCAL / "gameplay"
+    runs.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="trial-", dir=runs))
+    (directory / "playbook.json").write_bytes(raw_book)
+    trial = {"game": book["game"], "titleid": title["titleid"], "sfo_sha256": title["sfo_sha256"],
+             "service": version, "performance_scope": "unavailable", "source_resolution_verified": False}
+
+    def recorder(destination):
+        result = device("download", RECORDING, destination, check=False)
+        if result["ok"]:
+            return result["sha256"]
+        if result.get("error", "").startswith("Remote file does not exist:"):
+            return None
+        raise Failure(f"download: {result.get('error')}", result["exit_code"])
+
+    metadata = directory / "meta.tsv"
+    previous = None
+    if args.live_meta:
+        metadata.write_bytes(args.live_meta.read_bytes())
+        previous = recorder(directory / "previous-bench.tsv")
+
+    def collect():
+        if not args.live_meta:
+            return
+        raw = directory / "bench.tsv"
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            digest = recorder(raw)
+            if digest and digest != previous and re.search(rb"^gb1\t(?:end|error)\t", raw.read_bytes(), re.M):
+                trial["recording_sha256"] = digest
+                return
+            time.sleep(1)
+        raise Failure("no fresh, completed live recording", 3)
+
+    say(f"Private trial: {directory}")
+    with (directory / "timeline.jsonl").open("w", encoding="utf-8") as timeline:
+        def log(event):
+            timeline.write(json.dumps(event) + "\n")
+            timeline.flush()
+            playbook.file_observer(directory, say, event)
+
+        def interrupted(_signum, _frame):
+            raise KeyboardInterrupt
+
+        old_handler = signal.signal(signal.SIGTERM, interrupted)
+        try:
+            playbook.execute(book, title["titleid"], device, lambda name: playbook.observed(directory, name), log, collect)
+            if args.live_meta:
+                run = directory / "run.tsv"
+                ge("import", "live", metadata, directory / "bench.tsv", run)
+                report(run, directory)
+                trial["performance_scope"] = "recorder-window-only; not synchronized to playbook"
+                # The recorder classifies the picture at setbuf. A native-size
+                # Vita output buffer alone says nothing about the render source.
+                counts = Counter(re.findall(rb"^gb1\t(native|repeat|fallback)\t", (directory / "bench.tsv").read_bytes(), re.M))
+                trial["setbuf_source_counts"] = {key.decode(): counts[key] for key in (b"native", b"repeat", b"fallback")}
+        except (Failure, playbook.PlaybookError, KeyboardInterrupt) as error:
+            message = str(error) or "gameplay interrupted"
+            finish(directory, **trial, ok=False, error=message)
+            raise Failure(message, getattr(error, "code", 1), directory=short(directory)) from error
+        finally:
+            signal.signal(signal.SIGTERM, old_handler)
+    return finish(directory, **trial, ok=True, checkpoints_verified=True)
+
+
 # --- results ----------------------------------------------------------------------------------
 
 def stored_runs():
@@ -776,6 +875,12 @@ def main():
     q.add_argument("--runs", type=int, default=1, help="recordings of each scene")
     q = add("overhead", overhead, "compare stock Adrenaline, NativeRes and the recorder", True)
     q.add_argument("--scene", choices=list(SCENES), default="heavy")
+    q = add("gameplay", gameplay, "run one verified commercial-game playbook on the Vita", True)
+    q.add_argument("playbook", type=Path)
+    q.add_argument("--titleid", required=True, help="installed LiveArea bubble title ID")
+    q.add_argument("--check", action="store_true", help="read-only device and playbook preflight")
+    q.add_argument("--idle", action="store_true", help="confirm the Vita is idle at an unlocked LiveArea")
+    q.add_argument("--live-meta", type=Path, help="optional metadata for an already deployed GB1 recorder")
     q = add("compare", compare, "fail if the later run regressed")
     q.add_argument("before")
     q.add_argument("after")

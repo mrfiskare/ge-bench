@@ -94,6 +94,7 @@ pass nor a fail.
 | `env` | Firmware, and the clocks an ordinary application gets |
 | `gxm --on vita\|vita3k\|both` | Render, synchronization and readback time of each ge-gxm conformance case |
 | `live --scene NAME` | What NativeRes presents, with the recorder patch |
+| `gameplay PLAYBOOK --titleid TITLE --check` | Read-only readiness for a commercial playbook |
 | `compare BEFORE AFTER` | Nothing: it judges two stored runs of one kind, by default allowing 5% on the Vita and 30% in Vita3K |
 | `overhead --scene NAME` | Game rate and draw time, timed by the scene itself, with stock Adrenaline, NativeRes without and NativeRes with the recorder, in the order ABCCBA |
 
@@ -125,6 +126,44 @@ reset the timer while they run.
 **Cleanup.** A measurement first undoes a session that was cut off, and replaces test apps left behind. Afterwards
 the newest 10 good and 10 failed runs of each kind stay in `local/runs/`, and 5 backups of the Vita's own files.
 `bench.py keep RUN` protects a baseline.
+
+## Commercial gameplay playbooks
+
+The two [playbooks](../playbooks) are calibration templates. First verify the installed bubble's metadata
+and launch permission (`vitactl.py app-info TITLE`), and run the playbook's read-only `--check`. With the Vita
+idle and unlocked at the LiveArea, and the intended renderer already deployed and identified, run:
+
+```sh
+python tools/bench.py gameplay playbooks/chains-of-olympus.json --titleid TITLE --idle
+```
+
+The runner does not switch plugins, check the foreground app, capture the screen or modify saves. It will
+refuse to start if a synthetic session journal exists. Before reusing `restore` on an interrupted session,
+compare the PSP plugin configuration against the journal's snapshot: `restore` replaces the PSP plugin
+list and is not appropriate if that file has been independently edited since the snapshot.
+
+`local/gameplay/trial-*/checkpoint.json` announces the current checkpoint and its deadline. A calibrated
+observer (human or trusted local phase detector) must observe the requested phase and atomically write
+`<checkpoint-name>.json` in that trial directory, for example `{"result":"pass","evidence":"Load Game highlighted"}`.
+Reply `fail` when a phase is wrong, not just late. A missing reply waits until the bounded deadline, then
+aborts before the next input. Observe only in response to a checkpoint request; keep screenshots and transfers
+outside action windows. For calibration, verify the agreed save or race and the sequence's visible response
+through Adrenaline before using the playbook unattended. Do not select or restore a save unless the owner
+has approved that state. If in-game actions could trigger autosaving during the route, stop the trial.
+
+`timeline.jsonl` records actual host monotonic timestamps. `not_before_ms` sets a nominal earliest observation
+time, never permission to send an input without evidence. A timed input is one Vita-side press/wait/release
+chain; a lost acknowledgement stops the trial rather than replaying the input. A window containing an input
+is bracketed by host request and acknowledgement, not measured device input edges. Loading bounds include
+checkpoint/observer latency. Release and targeted quit are attempted at completion or ordinary interruption;
+inspect the Vita after ambiguous cleanup. Game progression can differ across renderers.
+
+Optional `--live-meta local/device-meta.tsv` retains a fresh completed GB1 export and uses the existing live
+importer. Its output describes the **recorder's** warmup/sample window, which has no clock synchronization
+with the playbook. It cannot provide phase FPS or stock PSP cadence. Setbuf source counts distinguish distinct
+native pictures, repeats and Sony fallbacks when GB1 is available. The final 960×544 display buffer can contain
+an upscaled PSP picture; native source dimensions and visual correctness still need separate evidence.
+Keep raw trial directories, screenshots and save details private. A checkpoint pass is not renderer acceptance.
 
 ## Recording by hand
 

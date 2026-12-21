@@ -12,8 +12,76 @@ import tempfile
 import unittest
 
 import bench
+import playbook
 
 TAI = b"*KERNEL\nur0:tai/some.skprx\n*main\nur0:tai/other.suprx\n"
+
+
+class Gameplay(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.commands, self.timeline = [], []
+        self.book = {"game": "test game", "steps": [
+            {"checkpoint": "ready", "expect": "Ready", "not_before_ms": 1000, "timeout_ms": 500},
+            {"ms": 10000, "target": "left-stick", "axes": [128, 255], "window": "moving"},
+            {"checkpoint": "end", "expect": "Motion observed"},
+        ]}
+
+    def sleep(self, seconds):
+        self.now += round(seconds * 1e9)
+
+    def device(self, *args):
+        self.commands.append(args)
+        if args[0] == "timed-input":
+            self.sleep(args[1] / 1000)
+
+    def run_book(self, observe, device=None):
+        return playbook.execute(self.book, "TEST00001", device or self.device, observe, self.timeline.append,
+                                lambda: "collected", clock=lambda: self.now, sleep=self.sleep)
+
+    def test_timestamps_and_observation_outside_input_window(self):
+        replies = iter([None, "pass", "pass"])
+        self.assertEqual(self.run_book(lambda name: next(replies)), "collected")
+        actions = {e["event"]: e["elapsed_ns"] for e in self.timeline if e.get("window") == "moving"}
+        self.assertEqual(actions, {"action-start": 1_250_000_000, "action-end": 11_250_000_000})
+        self.assertEqual(self.commands, [("launch", "TEST00001", "--no-unlock"),
+                                         ("timed-input", 10000, "left-stick", 128, 255),
+                                         ("release", "all"), ("quit", "TEST00001")])
+
+    def test_checkpoint_rejection_never_sends_input(self):
+        with self.assertRaisesRegex(playbook.PlaybookError, "checkpoint rejected: ready"):
+            self.run_book(lambda name: "fail")
+        self.assertEqual([cmd[0] for cmd in self.commands], ["launch", "release", "quit"])
+
+    def test_timeout_is_bounded_even_if_evidence_arrives_at_deadline(self):
+        with self.assertRaises(playbook.PlaybookError) as caught:
+            self.run_book(lambda name: "pass" if self.now == 1_500_000_000 else None)
+        self.assertEqual(caught.exception.code, 3)
+        self.assertEqual(self.now, 1_500_000_000)
+        self.assertEqual([cmd[0] for cmd in self.commands], ["launch", "release", "quit"])
+
+    def test_uncertain_input_delivery_is_not_retried_and_always_released(self):
+        def disconnected(*args):
+            self.device(*args)
+            if args[0] == "timed-input":
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_book(lambda name: "pass", disconnected)
+        self.assertEqual([cmd[0] for cmd in self.commands], ["launch", "timed-input", "release", "quit"])
+
+    def test_invalid_last_step_prevents_any_launch(self):
+        self.book["steps"].insert(-1, {"ms": 100, "target": "left-stick"})
+        with self.assertRaises(playbook.PlaybookError):
+            self.run_book(lambda name: "pass")
+        self.assertEqual(self.commands, [])
+
+    def test_playbooks_have_one_ten_second_primary_input(self):
+        for name, window in (("chains-of-olympus", "moving-gameplay"), ("underground-rivals", "driving")):
+            source = bench.ROOT / "playbooks" / f"{name}.json"
+            steps = playbook.validate(json.loads(source.read_text(encoding="utf-8")))["steps"]
+            self.assertEqual([(s["window"], s["ms"]) for s in steps if s.get("ms") == 10000 and "target" in s],
+                             [(window, 10000)])
 
 
 class FakeVita:
