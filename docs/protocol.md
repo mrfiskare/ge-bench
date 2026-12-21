@@ -130,19 +130,34 @@ the newest 10 good and 10 failed runs of each kind stay in `local/runs/`, and 5 
 ## Commercial gameplay playbooks
 
 The two [playbooks](../playbooks) are calibration templates. First verify the installed bubble's metadata
-and launch permission (`vitactl.py app-info TITLE`), and run the playbook's read-only `--check`. With the Vita
-idle and unlocked at the LiveArea, and the intended renderer already deployed and identified, run:
+and launch permission (`vitactl.py app-info TITLE`). The owner can add each verified ID to the local
+VitaCompanion allowlist and map the bundled playbook names to those IDs in `local/gameplay-config.json`
+(a JSON object of playbook name → bubble ID). An explicit `--titleid TITLE` overrides that mapping.
+With the intended renderer already deployed and identified, and the Vita idle at the unlocked LiveArea:
 
 ```sh
-python tools/bench.py gameplay playbooks/chains-of-olympus.json --titleid TITLE --idle
+python tools/bench.py gameplay-list
+python tools/bench.py gameplay chains-of-olympus --check
+python tools/bench.py gameplay chains-of-olympus --idle --supervised --through load-game-selected
+python tools/bench.py gameplay chains-of-olympus --idle --calibrate
+python tools/bench.py gameplay chains-of-olympus --idle --supervised
+python tools/bench.py gameplay-all
 ```
+
+For supervised prompts enter `pass OBSERVATION` or `fail REASON`. Note the identifying on-screen features,
+the actual response to input, and anything unexpected. Observations go into private per-trial checkpoint
+files and the timeline. Calibration notes are for refining the route, not authorizing future inputs.
+If the dedicated bubble fails but the game can start manually in Adrenaline, use e.g.
+`gameplay chains-of-olympus --attach gameplay-started --supervised`. This trusts the operator to identify the
+running game, starts at the named checkpoint, leaves the game open for manual exit, and does not collect GB1.
+`gameplay-all` runs supervised functional trials and asks for an idle Vita before each game.
 
 The runner does not switch plugins, check the foreground app, capture the screen or modify saves. It will
 refuse to start if a synthetic session journal exists. Before reusing `restore` on an interrupted session,
 compare the PSP plugin configuration against the journal's snapshot: `restore` replaces the PSP plugin
 list and is not appropriate if that file has been independently edited since the snapshot.
 
-`local/gameplay/trial-*/checkpoint.json` announces the current checkpoint and its deadline. A calibrated
+Without terminal supervision, `local/gameplay/trial-*/checkpoint.json` announces the current checkpoint and its deadline. A calibrated
 observer (human or trusted local phase detector) must observe the requested phase and atomically write
 `<checkpoint-name>.json` in that trial directory, for example `{"result":"pass","evidence":"Load Game highlighted"}`.
 Reply `fail` when a phase is wrong, not just late. A missing reply waits until the bounded deadline, then
@@ -152,7 +167,8 @@ through Adrenaline before using the playbook unattended. Do not select or restor
 has approved that state. If in-game actions could trigger autosaving during the route, stop the trial.
 
 `timeline.jsonl` records actual host monotonic timestamps. `not_before_ms` sets a nominal earliest observation
-time, never permission to send an input without evidence. A timed input is one Vita-side press/wait/release
+time, never permission to send an input without evidence. `after_action_ms` also allows a minimum delay
+relative to the preceding action, even after a late checkpoint. A timed input is one Vita-side press/wait/release
 chain; a lost acknowledgement stops the trial rather than replaying the input. A window containing an input
 is bracketed by host request and acknowledgement, not measured device input edges. Loading bounds include
 checkpoint/observer latency. Release and targeted quit are attempted at completion or ordinary interruption;
@@ -163,7 +179,12 @@ importer. Its output describes the **recorder's** warmup/sample window, which ha
 with the playbook. It cannot provide phase FPS or stock PSP cadence. Setbuf source counts distinguish distinct
 native pictures, repeats and Sony fallbacks when GB1 is available. The final 960×544 display buffer can contain
 an upscaled PSP picture; native source dimensions and visual correctness still need separate evidence.
+`gameplay-compare BEFORE AFTER` accepts full, compatible trials with validated GB1 captures from
+`local/gameplay/` and produces the Rust recorder-window comparison. It cannot compare primary gameplay
+FPS or promote a renderer. Stock cadence currently requires independent capture or instrumentation.
 Keep raw trial directories, screenshots and save details private. A checkpoint pass is not renderer acceptance.
+
+See the [physical-Vita commercial pilot report](commercial-game-benchmarks.md) for what has been verified.
 
 ## Recording by hand
 

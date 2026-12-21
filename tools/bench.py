@@ -634,20 +634,93 @@ def live(args):
     return {"recordings": recordings}
 
 
+def game_books():
+    return {path.stem: path for path in sorted((ROOT / "playbooks").glob("*.json"))}
+
+
+def game_config():
+    path = LOCAL / "gameplay-config.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except ValueError as error:
+        raise Failure("invalid local/gameplay-config.json", 2) from error
+    if not isinstance(value, dict) or any(key not in game_books() or not isinstance(title, str)
+                                          or not re.fullmatch(r"[A-Z0-9]{9}", title)
+                                          for key, title in value.items()):
+        raise Failure("gameplay-config.json must map bundled playbook names to installed title IDs", 2)
+    return value
+
+
+def gameplay_all(args):
+    config = game_config()
+    if not config:
+        raise Failure("configure at least one bubble in local/gameplay-config.json", 2)
+    completed = []
+    for book, title in config.items():
+        say(f"Confirm {book}: idle unlocked LiveArea, previous title closed (type yes):")
+        if input().strip() != "yes":
+            raise Failure("operator stopped the series", trials=completed)
+        try:
+            completed.append(gameplay(argparse.Namespace(playbook=book, titleid=title, check=False,
+                idle=True, live_meta=None, supervised=True, calibrate=False, attach=None, through=None)))
+        except Failure as error:
+            error.details["completed_trials"] = completed
+            raise
+    return {"trials": completed}
+
+
+def gameplay_compare(args):
+    paths = []
+    trials = []
+    for name in (args.before, args.after):
+        if not re.fullmatch(r"trial-[a-zA-Z0-9_]+", name):
+            raise Failure("expected a gameplay trial name", 2)
+        directory = LOCAL / "gameplay" / name
+        trial = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        if not trial.get("ok") or not trial.get("checkpoints_verified") or not trial.get("recording_sha256"):
+            raise Failure("both trials need a full playbook and a valid recorder export", 2)
+        paths.append(directory / "run.tsv")
+        trials.append(trial)
+    keys = ("game", "sfo_sha256", "playbook_sha256", "mode", "launch_path", "service")
+    if any(not trials[0].get(key) or trials[0][key] != trials[1].get(key) for key in keys):
+        raise Failure("game, playbook, launch path or observation conditions differ", 2)
+    return {"performance_scope": "recorder-window-only; not synchronized to playbook",
+            "report": ge("report", *paths).stdout}
+
+
 def gameplay(args):
     import playbook
 
     try:
-        raw_book = args.playbook.read_bytes()
+        source = game_books().get(str(args.playbook), Path(args.playbook))
+        raw_book = source.read_bytes()
         book = playbook.validate(json.loads(raw_book))
-    except (ValueError, playbook.PlaybookError) as error:
+        titleid = args.titleid or game_config().get(source.stem)
+        if not titleid:
+            raise Failure("pass --titleid or configure the bubble in local/gameplay-config.json", 2)
+        steps = book["steps"]
+        labels = {step["checkpoint"]: i for i, step in enumerate(steps) if "checkpoint" in step}
+        first = labels[args.attach] if args.attach else 0
+        last = labels[args.through] if args.through else len(steps) - 1
+        if first > last:
+            raise Failure("the stop checkpoint precedes the attach checkpoint", 2)
+        if args.attach:
+            if not (args.supervised or args.calibrate) or args.idle or args.live_meta:
+                raise Failure("attach requires a supervised operator, without --idle or --live-meta", 2)
+            steps = [{k: v for k, v in step.items() if k != "not_before_ms"} for step in steps]
+        if args.through and args.live_meta:
+            raise Failure("a checkpoint test cannot collect a full trial export", 2)
+        book = playbook.validate({**book, "steps": steps[first:last + 1]})
+    except KeyError as error:
+        raise Failure(f"unknown checkpoint: {error.args[0]}", 2) from error
+    except (OSError, ValueError, playbook.PlaybookError) as error:
         raise Failure(str(error), 2) from error
     def device(*command, **kwargs):
         return vita(*command, timeout=25, **kwargs)
 
     device("status")
     version = device("version")["response"]
-    title = device("app-info", args.titleid)
+    title = device("app-info", titleid)
     requirements = []
     if version != "vitacompanion 1.12":
         requirements.append("timed input has been reviewed for VitaCompanion 1.12 only")
@@ -658,7 +731,7 @@ def gameplay(args):
     if args.check:
         return {"game": book["game"], "ready": not requirements, "requirements": requirements,
                 "service": version}
-    if not args.idle:
+    if not (args.idle or args.attach):
         raise Failure("confirm the Vita is at an idle, unlocked LiveArea with --idle", 2)
     if requirements:
         raise Failure("; ".join(requirements), NOT_RUN)
@@ -668,7 +741,10 @@ def gameplay(args):
     directory = Path(tempfile.mkdtemp(prefix="trial-", dir=runs))
     (directory / "playbook.json").write_bytes(raw_book)
     trial = {"game": book["game"], "titleid": title["titleid"], "sfo_sha256": title["sfo_sha256"],
-             "service": version, "performance_scope": "unavailable", "source_resolution_verified": False}
+             "service": version, "performance_scope": "unavailable", "source_resolution_verified": False,
+             "mode": "calibration" if args.calibrate else "assisted" if args.supervised else "external-observer",
+             "launch_path": "operator-attached" if args.attach else "dedicated-bubble",
+             "playbook_sha256": sha256(directory / "playbook.json")}
 
     def recorder(destination):
         result = device("download", RECORDING, destination, check=False)
@@ -698,18 +774,25 @@ def gameplay(args):
         raise Failure("no fresh, completed live recording", 3)
 
     say(f"Private trial: {directory}")
+    if args.attach:
+        say("Attached trial: the game will be left open for manual exit.")
+    observer = playbook.SupervisedObserver(directory, say) if args.supervised or args.calibrate else None
     with (directory / "timeline.jsonl").open("w", encoding="utf-8") as timeline:
         def log(event):
             timeline.write(json.dumps(event) + "\n")
             timeline.flush()
-            playbook.file_observer(directory, say, event)
+            if observer:
+                observer.request(event)
+            else:
+                playbook.file_observer(directory, say, event)
 
         def interrupted(_signum, _frame):
             raise KeyboardInterrupt
 
         old_handler = signal.signal(signal.SIGTERM, interrupted)
         try:
-            playbook.execute(book, title["titleid"], device, lambda name: playbook.observed(directory, name), log, collect)
+            observe = observer.observe if observer else lambda name: playbook.observed(directory, name, details=True)
+            playbook.execute(book, title["titleid"], device, observe, log, collect, attach=bool(args.attach))
             if args.live_meta:
                 run = directory / "run.tsv"
                 ge("import", "live", metadata, directory / "bench.tsv", run)
@@ -725,7 +808,7 @@ def gameplay(args):
             raise Failure(message, getattr(error, "code", 1), directory=short(directory)) from error
         finally:
             signal.signal(signal.SIGTERM, old_handler)
-    return finish(directory, **trial, ok=True, checkpoints_verified=True)
+    return finish(directory, **trial, ok=True, checkpoints_verified=not (args.attach or args.through))
 
 
 # --- results ----------------------------------------------------------------------------------
@@ -876,11 +959,21 @@ def main():
     q = add("overhead", overhead, "compare stock Adrenaline, NativeRes and the recorder", True)
     q.add_argument("--scene", choices=list(SCENES), default="heavy")
     q = add("gameplay", gameplay, "run one verified commercial-game playbook on the Vita", True)
-    q.add_argument("playbook", type=Path)
-    q.add_argument("--titleid", required=True, help="installed LiveArea bubble title ID")
+    q.add_argument("playbook", help="bundled playbook name or JSON path")
+    q.add_argument("--titleid", help="installed LiveArea bubble title ID (overrides local config)")
     q.add_argument("--check", action="store_true", help="read-only device and playbook preflight")
     q.add_argument("--idle", action="store_true", help="confirm the Vita is idle at an unlocked LiveArea")
     q.add_argument("--live-meta", type=Path, help="optional metadata for an already deployed GB1 recorder")
+    mode = q.add_mutually_exclusive_group()
+    mode.add_argument("--supervised", action="store_true", help="confirm checkpoints on the terminal")
+    mode.add_argument("--calibrate", action="store_true", help="record private operator observations for calibration")
+    q.add_argument("--attach", metavar="PHASE", help="observe an already running game; skip launch and quit")
+    q.add_argument("--through", metavar="PHASE", help="stop after this checkpoint (e.g. launch/input test)")
+    add("gameplay-list", lambda _: {"playbooks": list(game_books())}, "list bundled commercial playbooks")
+    add("gameplay-all", gameplay_all, "run assisted functional trials for the configured games", True)
+    q = add("gameplay-compare", gameplay_compare, "compare compatible commercial GB1 recorder windows")
+    q.add_argument("before")
+    q.add_argument("after")
     q = add("compare", compare, "fail if the later run regressed")
     q.add_argument("before")
     q.add_argument("after")

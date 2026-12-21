@@ -9,7 +9,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
+from unittest.mock import patch
 
 import bench
 import playbook
@@ -81,7 +83,47 @@ class Gameplay(unittest.TestCase):
             source = bench.ROOT / "playbooks" / f"{name}.json"
             steps = playbook.validate(json.loads(source.read_text(encoding="utf-8")))["steps"]
             self.assertEqual([(s["window"], s["ms"]) for s in steps if s.get("ms") == 10000 and "target" in s],
-                             [(window, 10000)])
+                              [(window, 10000)])
+
+    def test_attached_trial_only_releases_and_records_visual_evidence(self):
+        self.book["steps"][-1]["after_action_ms"] = 8500
+        playbook.execute(self.book, "TEST00001", self.device,
+                         lambda name: {"result": "pass", "evidence": f"observed {name}"},
+                         self.timeline.append, clock=lambda: self.now, sleep=self.sleep, attach=True)
+        self.assertEqual(self.commands, [("timed-input", 10000, "left-stick", 128, 255), ("release", "all")])
+        last = self.timeline[-2]
+        self.assertEqual((last["evidence"], last["elapsed_ns"]), ("observed end", 19_500_000_000))
+
+    def test_supervised_observation_never_reuses_previous_reply(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            gate = Event()
+            observer = playbook.SupervisedObserver(path, lambda _: None,
+                read=lambda: (gate.wait(2), "pass Load Game highlighted")[1])
+            observer.request({"event": "checkpoint-request", "name": "ready", "expect": "Menu"})
+            self.assertIsNone(observer.observe("ready"))
+            gate.set()
+            reply = observer.replies.get(timeout=2)
+            observer.replies.put(reply)
+            evidence = observer.observe("ready")["evidence"]
+            self.assertEqual(evidence, "Load Game highlighted")
+            self.assertEqual(playbook.observed(path, "ready", details=True)["evidence"], evidence)
+            self.assertIsNone(observer.observe("end"))
+
+    def test_compare_rejects_functional_only_or_incompatible_live_trials(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(bench, "LOCAL", Path(temp)):
+            trials = [Path(temp) / "gameplay" / f"trial-{s}" for s in "ab"]
+            args = type("Args", (), {"before": trials[0].name, "after": trials[1].name})
+            complete = {key: key for key in ("game", "sfo_sha256", "playbook_sha256", "mode", "launch_path", "service")}
+            complete.update(ok=True, checkpoints_verified=True, recording_sha256="test")
+            for path, obj in zip(trials, (complete, {**complete, "recording_sha256": None})):
+                path.mkdir(parents=True)
+                (path / "result.json").write_text(json.dumps(obj), encoding="utf-8")
+            with self.assertRaisesRegex(bench.Failure, "valid recorder export"):
+                bench.gameplay_compare(args)
+            (trials[1] / "result.json").write_text(json.dumps({**complete, "game": "different"}), encoding="utf-8")
+            with self.assertRaisesRegex(bench.Failure, "conditions differ"):
+                bench.gameplay_compare(args)
 
 
 class FakeVita:

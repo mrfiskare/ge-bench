@@ -1,7 +1,9 @@
 """Small, fail-closed runner for verified gameplay sequences."""
 
 import json
+from queue import Empty, Queue
 import re
+from threading import Thread
 import time
 
 
@@ -29,10 +31,12 @@ def validate(book):
         if not isinstance(step, dict):
             raise PlaybookError("invalid playbook step")
         if "checkpoint" in step:
-            if set(step) - {"checkpoint", "expect", "not_before_ms", "timeout_ms"} or not step.get("expect"):
+            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms"} or not step.get("expect"):
                 raise PlaybookError("checkpoint requires an expectation")
             delay, timeout = step.get("not_before_ms", 0), step.get("timeout_ms", 30000)
+            after = step.get("after_action_ms", 0)
             if (not isinstance(step["expect"], str) or type(delay) is not int or not 0 <= delay <= 120000
+                    or type(after) is not int or not 0 <= after <= 120000
                     or type(timeout) is not int or not 1 <= timeout <= 120000):
                 raise PlaybookError("invalid checkpoint timing or expectation")
             label = step["checkpoint"]
@@ -55,7 +59,7 @@ def validate(book):
 
 
 def execute(book, title, device, observe, record, collect=lambda: None,
-            clock=time.monotonic_ns, sleep=time.sleep):
+            clock=time.monotonic_ns, sleep=time.sleep, *, attach=False):
     """Observe only between windows. Device holds always include their own release."""
     validate(book)
     origin = clock()
@@ -65,13 +69,18 @@ def execute(book, title, device, observe, record, collect=lambda: None,
         record({"event": event, "monotonic_ns": now, "elapsed_ns": now - origin, **details})
 
     failure = None
+    last_action = origin
     try:
-        log("launch-request")
-        device("launch", title, "--no-unlock")
-        log("launch-ack")
+        if attach:
+            log("operator-attached")
+        else:
+            log("launch-request")
+            device("launch", title, "--no-unlock")
+            log("launch-ack")
         for step in book["steps"]:
             if "checkpoint" in step:
-                start = origin + step.get("not_before_ms", 0) * 1_000_000
+                start = max(origin + step.get("not_before_ms", 0) * 1_000_000,
+                            last_action + step.get("after_action_ms", 0) * 1_000_000)
                 now = clock()
                 if now < start:
                     sleep((start - now) / 1e9)
@@ -79,14 +88,17 @@ def execute(book, title, device, observe, record, collect=lambda: None,
                 deadline = clock() + step.get("timeout_ms", 30000) * 1_000_000
                 log("checkpoint-request", name=name, expect=step["expect"], deadline_ns=deadline)
                 while True:
-                    outcome = observe(name)
+                    reply = observe(name)
+                    outcome = reply["result"] if isinstance(reply, dict) else reply
+                    evidence = {"evidence": reply["evidence"]} if isinstance(reply, dict) else {}
                     now = clock()
                     if now >= deadline:
                         raise PlaybookError(f"checkpoint timed out: {name}", 3)
                     if outcome == "pass":
-                        log("checkpoint-pass", name=name)
+                        log("checkpoint-pass", name=name, **evidence)
                         break
                     if outcome is not None:
+                        log("checkpoint-fail", name=name, **evidence)
                         raise PlaybookError(f"checkpoint rejected: {name}")
                     sleep(min(0.25, (deadline - now) / 1e9))
             else:
@@ -96,6 +108,7 @@ def execute(book, title, device, observe, record, collect=lambda: None,
                 else:
                     sleep(step["ms"] / 1000)
                 log("action-end", **step)
+                last_action = clock()
         return collect()
     except BaseException as error:
         failure = error
@@ -104,7 +117,10 @@ def execute(book, title, device, observe, record, collect=lambda: None,
     finally:
         errors = []
         # A timed request can have executed even if its acknowledgement was lost.
-        for args in (("release", "all"), ("quit", title)):
+        commands = [("release", "all")]
+        if not attach:
+            commands.append(("quit", title))
+        for args in commands:
             try:
                 device(*args)
                 log("cleanup-ack", operation=args[0])
@@ -118,16 +134,58 @@ def execute(book, title, device, observe, record, collect=lambda: None,
 def file_observer(directory, say, event):
     """Unique per-run mailbox; a producer must observe the named phase before replying."""
     if event["event"] == "checkpoint-request":
-        (directory / "checkpoint.json").write_text(json.dumps(event), encoding="utf-8")
+        pending = directory / "checkpoint.tmp"
+        pending.write_text(json.dumps(event), encoding="utf-8")
+        pending.replace(directory / "checkpoint.json")
         say(f'{event["name"]}: {event["expect"]} (reply in {directory / (event["name"] + ".json")})')
 
 
-def observed(directory, name):
+def observed(directory, name, *, details=False):
     try:
         reply = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+    except ValueError as error:
+        raise PlaybookError(f"malformed checkpoint reply: {name}") from error
+    validate_reply(reply, name)
+    return reply if details else reply["result"]
+
+
+def validate_reply(reply, name):
     if (not isinstance(reply, dict) or reply.get("result") not in ("pass", "fail")
             or not isinstance(reply.get("evidence"), str) or not reply["evidence"].strip()):
         raise PlaybookError(f"malformed checkpoint reply: {name}")
-    return reply["result"]
+
+
+class SupervisedObserver:
+    """Only prompts between actions. The runner's deadline also bounds an unanswered read."""
+
+    def __init__(self, directory, say, read=input):
+        self.directory, self.say, self.read = directory, say, read
+        self.replies = Queue()
+
+    def request(self, event):
+        if event["event"] != "checkpoint-request":
+            return
+        name = event["name"]
+        self.say(f'{name}: {event["expect"]}\nEnter `pass OBSERVATION` or `fail REASON`:')
+
+        def wait():
+            try:
+                result, _, evidence = self.read().strip().partition(" ")
+            except (EOFError, OSError):
+                result, evidence = "fail", "operator input unavailable"
+            self.replies.put((name, {"result": result, "evidence": evidence.strip()}))
+
+        Thread(target=wait, daemon=True).start()
+
+    def observe(self, name):
+        try:
+            requested, reply = self.replies.get_nowait()
+        except Empty:
+            return None
+        if requested != name:
+            raise PlaybookError("reply does not match the requested checkpoint")
+        validate_reply(reply, name)
+        (self.directory / f"{name}.json").write_text(json.dumps(reply), encoding="utf-8")
+        return reply

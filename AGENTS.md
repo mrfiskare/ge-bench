@@ -1,7 +1,7 @@
 # Agent guide
 
-ge-bench measures the projects of this ecosystem on a PC, in Vita3K and on a physical Vita. It is made for agents:
-no step needs a person.
+ge-bench measures the projects of this ecosystem on a PC, in Vita3K and on a physical Vita. Generated-scene
+measurement is unattended; [commercial playbooks](docs/protocol.md#commercial-gameplay-playbooks) can use supervised checkpoints.
 
 ## Measuring
 
