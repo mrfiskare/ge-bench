@@ -70,6 +70,12 @@ python tools/bench.py launch-test --profile stock --runs 5       # how reliably 
 python tools/bench.py games --runs 3                             # measure every game in every setup
 ```
 
+Try each NativeRes build with `launch-test --profile NAME --runs 1` before measuring it, and leave v0.4.0 for last. A
+recorder build of the same commit once stopped at a black screen before the XMB and
+[needed a hard reset](commercial-game-benchmarks.md#m31--assisted-pilot-and-m0-deployment); whether the recorder was
+the cause is unknown. If it happens again, measure with `--profile stock --profile fork`, and use the published
+v0.4.0 file without `recorder` to see by picture whether it draws natively.
+
 `games` writes `report.md` into its run directory, with every failed trial counted:
 
 | Column | Meaning |
