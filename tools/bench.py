@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import statistics
@@ -157,7 +158,7 @@ def report(run, directory):
 
 # --- the Vita ---------------------------------------------------------------------------------
 
-def vita(*args, check=True, live=False, timeout=None):
+def vita(*args, check=True, live=False, timeout=None, config=None):
     """Run one vitactl command. Only live sessions may write outside its configured directories."""
     tool = COMPANION / "tools/vitactl.py"
     if not tool.is_file():
@@ -165,6 +166,8 @@ def vita(*args, check=True, live=False, timeout=None):
     env = os.environ.copy()
     if live:
         env["VITACTL_CONFIG"] = str(live_config())
+    elif config is not None:
+        env["VITACTL_CONFIG"] = str(config)
     try:
         done = subprocess.run([sys.executable, str(tool), *map(str, args)], cwd=ROOT, env=env,
                               capture_output=True, text=True, encoding="utf-8", timeout=timeout)
@@ -651,6 +654,156 @@ def game_config():
     return value
 
 
+CADENCE_LIST = f"{PLUGINS}/plugins.txt"
+CADENCE_PRX = f"{PLUGINS}/gebench_cadence.prx"
+CADENCE_FILES = {ext: f"{PLUGINS}/gebench-cadence.{ext}" for ext in ("arm", "ready", "tsv")}
+CADENCE_LINE = b"game, ms0:/seplugins/gebench_cadence.prx, on"
+
+
+def cadence_device(directory, *args, **kwargs):
+    return vita(*args, config=directory / "transport.json", timeout=20, **kwargs)
+
+
+def direct_launch(title, path=None):
+    base = Path(os.environ.get("VITACTL_CONFIG") or COMPANION / "tools/vita-config.json").resolve()
+    config = json.loads(base.read_text(encoding="utf-8")) if base.is_file() else {}
+    config["write_roots"] = [*config.get("write_roots", [WORK + "/"]), CADENCE_LIST,
+        f"{PLUGINS}/vitactl_psp.prx", *(f"{PLUGINS}/vitactl-psp.{n}" for n in ("request", "claimed", "status"))]
+    config["allowed_titleids"] = [*config.get("allowed_titleids", ["VITACT001"]), "PSPEMUCFW"]
+    LOCAL.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="direct-", dir=LOCAL) as scratch:
+        transport = Path(scratch) / "transport.json"
+        transport.write_text(json.dumps(config), encoding="utf-8")
+        target = ("--path", path) if path else ("--bubble", title)
+        return vita("psp-launch", *target, "--idle", config=transport)
+
+
+def cadence_setup(args):
+    directory = LOCAL / "cadence-deployment"
+    journal = directory / "pending"
+    plugin = DEVICE / "gebench_cadence.prx"
+    if not args.idle:
+        raise Failure("close Adrenaline normally and confirm idle LiveArea with --idle", 2)
+    if SESSION.is_file():
+        raise Failure("a synthetic session is active")
+    vita("status", timeout=15)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def get(remote, name="remote.bin"):
+        path = directory / name
+        result = vita("download", remote, path, timeout=20, check=False)
+        if result["ok"]:
+            return path.read_bytes()
+        if result.get("error", "").startswith("Remote file does not exist:"):
+            return None
+        raise Failure(f"download: {result.get('error')}", result["exit_code"])
+
+    if args.remove:
+        if not journal.is_file():
+            return {"restored": False}
+        original = (directory / "original.txt").read_bytes()
+        changed = (directory / "instrumented.txt").read_bytes()
+        current = get(CADENCE_LIST)
+        if current not in (original, changed):
+            raise Failure("PSP plugin list changed independently; original and instrumented copies are private")
+        module = get(CADENCE_PRX)
+        if module is not None and hashlib.sha256(module).hexdigest() != journal.read_text():
+            raise Failure("the deployed sampler has been replaced; refusing to remove it")
+        if current == changed:
+            cadence_device(directory, "upload", directory / "original.txt", CADENCE_LIST)
+        for path in (CADENCE_PRX, *CADENCE_FILES.values()):
+            cadence_device(directory, "delete", path)
+        if get(CADENCE_LIST) != original or any(get(path) is not None for path in (CADENCE_PRX, *CADENCE_FILES.values())):
+            raise Failure("sampler cleanup did not verify")
+        journal.unlink()
+        (directory / "transport.json").unlink()
+        return {"restored": True}
+
+    if journal.exists() or not plugin.is_file():
+        raise Failure("remove the pending sampler first, or build it with device/build.sh", 2)
+    original = get(CADENCE_LIST)
+    tai = get(TAI)
+    others = [get(f"{PLUGINS}/{name}") for name in ("game.txt", "vsh.txt", "epiplugins.txt")]
+    if (original is None or tai is None or others[-1] is not None or any(
+            b"nativeres" in (text or b"").lower() or b"native-res" in (text or b"").lower()
+            for text in (original, tai, *others))):
+        raise Failure("expected the stock PSP profile and an existing plugins.txt")
+    if any(get(path) is not None for path in (CADENCE_PRX, *CADENCE_FILES.values())):
+        raise Failure("sampler paths already exist; refusing to overwrite them")
+    newline = b"\r\n" if b"\r\n" in original else b"\n"
+    changed = original + (newline if original and not original.endswith(b"\n") else b"") + CADENCE_LINE + newline
+    (directory / "original.txt").write_bytes(original)
+    (directory / "instrumented.txt").write_bytes(changed)
+    base = Path(os.environ.get("VITACTL_CONFIG") or COMPANION / "tools/vita-config.json").resolve()
+    config = json.loads(base.read_text(encoding="utf-8")) if base.is_file() else {}
+    config["write_roots"] = [*config.get("write_roots", [WORK + "/"]), CADENCE_LIST, CADENCE_PRX,
+                             *CADENCE_FILES.values()]
+    (directory / "transport.json").write_text(json.dumps(config), encoding="utf-8")
+    digest = sha256(plugin)
+    journal.write_text(digest)
+    cadence_device(directory, "upload", plugin, CADENCE_PRX)
+    if get(CADENCE_LIST) != original:
+        raise Failure("PSP plugin list changed during deployment")
+    cadence_device(directory, "upload", directory / "instrumented.txt", CADENCE_LIST)
+    if get(CADENCE_LIST) != changed or get(CADENCE_PRX) != plugin.read_bytes():
+        raise Failure("sampler deployment did not verify")
+    return {"sampler_sha256": digest, "installed": True}
+
+
+def cadence_action(steps):
+    actions = [step for step in steps if step.get("ms") == 10000 and step.get("target")]
+    if len(actions) == 1:
+        step = actions[0]
+        if step["target"] == "left-stick" and step["axes"] == [128, 255]:
+            return step, "y"
+        if step["target"] == "cross":
+            return step, "x"
+    raise Failure("cadence needs exactly one supported ten-second primary hold", 2)
+
+
+class CadenceTrial:
+    def __init__(self, directory, action):
+        self.trial = directory
+        self.deployment = LOCAL / "cadence-deployment"
+        self.step, self.mode = action
+        self.token = secrets.token_hex(8)
+        if not (self.deployment / "pending").is_file():
+            raise Failure("install the PSP sampler first with cadence-setup --idle", NOT_RUN)
+
+    def poll(self, ext, name, seconds, accept):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            path = self.trial / name
+            result = vita("download", CADENCE_FILES[ext], path, timeout=10, check=False)
+            if result["ok"]:
+                text = path.read_text(encoding="utf-8")
+                if accept(text):
+                    return text
+            elif not (result.get("error", "").startswith("Remote file does not exist:") or
+                      re.fullmatch(r"Downloaded \d+ bytes but the Vita reported \d+", result.get("error", ""))):
+                raise Failure(f"PSP sampler: {result.get('error')}", result["exit_code"])
+            time.sleep(.25)
+        raise Failure(f"no fresh PSP sampler {ext}; verify the sampler loaded and saw the hold", 3)
+
+    def before_action(self, step):
+        if step is not self.step:
+            return
+        arm = self.trial / "psp-arm.txt"
+        arm.write_bytes(f"{self.token} {self.mode}\n".encode())
+        cadence_device(self.deployment, "upload", arm, CADENCE_FILES["arm"])
+        self.poll("ready", "psp-ready.tsv", 8, lambda text: text == f"pc1\tready\t{self.token}\t{self.mode}\n")
+
+    def collect(self):
+        import psp_cadence
+        start = f"pc1\tstart\t{self.token}\t{self.mode}\n"
+        text = self.poll("tsv", "psp-cadence.tsv", 24,
+                         lambda t: t.startswith(start) and t.splitlines()[-1].startswith("pc1\tend\t"))
+        try:
+            return psp_cadence.summarize(text, self.token, self.mode)
+        except ValueError as error:
+            raise Failure(f"PSP sampler: {error}") from error
+
+
 def gameplay_all(args):
     config = game_config()
     if not config:
@@ -662,7 +815,8 @@ def gameplay_all(args):
             raise Failure("operator stopped the series", trials=completed)
         try:
             completed.append(gameplay(argparse.Namespace(playbook=book, titleid=title, check=False,
-                idle=True, live_meta=None, supervised=True, calibrate=False, attach=None, through=None)))
+                idle=True, live_meta=None, supervised=True, calibrate=False, attach=None, through=None,
+                cadence=False, keep_open=False, direct=False, psp_path=None)))
         except Failure as error:
             error.details["completed_trials"] = completed
             raise
@@ -684,6 +838,8 @@ def gameplay_compare(args):
     keys = ("game", "sfo_sha256", "playbook_sha256", "mode", "launch_path", "service")
     if any(not trials[0].get(key) or trials[0][key] != trials[1].get(key) for key in keys):
         raise Failure("game, playbook, launch path or observation conditions differ", 2)
+    if trials[0].get("configured_path_sha256") != trials[1].get("configured_path_sha256"):
+        raise Failure("explicit PSP paths differ", 2)
     return {"performance_scope": "recorder-window-only; not synchronized to playbook",
             "report": ge("report", *paths).stdout}
 
@@ -695,7 +851,9 @@ def gameplay(args):
         source = game_books().get(str(args.playbook), Path(args.playbook))
         raw_book = source.read_bytes()
         book = playbook.validate(json.loads(raw_book))
-        titleid = args.titleid or game_config().get(source.stem)
+        if args.psp_path and (not args.direct or args.titleid):
+            raise Failure("--psp-path requires --direct and replaces --titleid", 2)
+        titleid = "PSPEMUCFW" if args.psp_path else args.titleid or game_config().get(source.stem)
         if not titleid:
             raise Failure("pass --titleid or configure the bubble in local/gameplay-config.json", 2)
         steps = book["steps"]
@@ -705,17 +863,24 @@ def gameplay(args):
         if first > last:
             raise Failure("the stop checkpoint precedes the attach checkpoint", 2)
         if args.attach:
-            if not (args.supervised or args.calibrate) or args.idle or args.live_meta:
+            if not (args.supervised or args.calibrate) or args.idle or args.live_meta or args.direct:
                 raise Failure("attach requires a supervised operator, without --idle or --live-meta", 2)
             steps = [{k: v for k, v in step.items() if k != "not_before_ms"} for step in steps]
         if args.through and args.live_meta:
             raise Failure("a checkpoint test cannot collect a full trial export", 2)
         book = playbook.validate({**book, "steps": steps[first:last + 1]})
+        cadence_trial = None
+        if args.cadence:
+            if args.live_meta:
+                raise Failure("measure stock cadence and GB1 in separate trials", 2)
+            cadence_trial = cadence_action(book["steps"])
     except KeyError as error:
         raise Failure(f"unknown checkpoint: {error.args[0]}", 2) from error
     except (OSError, ValueError, playbook.PlaybookError) as error:
         raise Failure(str(error), 2) from error
     def device(*command, **kwargs):
+        if args.direct and command[0] == "launch":
+            return direct_launch(command[1], args.psp_path)
         return vita(*command, timeout=25, **kwargs)
 
     device("status")
@@ -724,10 +889,12 @@ def gameplay(args):
     requirements = []
     if version != "vitacompanion 1.12":
         requirements.append("timed input has been reviewed for VitaCompanion 1.12 only")
-    if not title["launch_allowed"]:
+    if not title["launch_allowed"] and not args.psp_path:
         requirements.append("title is outside the configured VitaCompanion allowlist")
     if SESSION.is_file():
         requirements.append("a synthetic session journal exists; inspect it before running gameplay")
+    if args.direct and not (COMPANION / "psp/launcher/vitactl_psp.prx").is_file():
+        requirements.append("build the companion PSP launch helper first")
     if args.check:
         return {"game": book["game"], "ready": not requirements, "requirements": requirements,
                 "service": version}
@@ -743,8 +910,11 @@ def gameplay(args):
     trial = {"game": book["game"], "titleid": title["titleid"], "sfo_sha256": title["sfo_sha256"],
              "service": version, "performance_scope": "unavailable", "source_resolution_verified": False,
              "mode": "calibration" if args.calibrate else "assisted" if args.supervised else "external-observer",
-             "launch_path": "operator-attached" if args.attach else "dedicated-bubble",
+             "launch_path": "operator-attached" if args.attach else "regular-adrenaline" if args.direct else "dedicated-bubble",
              "playbook_sha256": sha256(directory / "playbook.json")}
+    if args.psp_path:
+        trial["configured_path_sha256"] = hashlib.sha256(args.psp_path.encode()).hexdigest()
+    sampler = CadenceTrial(directory, cadence_trial) if cadence_trial else None
 
     def recorder(destination):
         result = device("download", RECORDING, destination, check=False)
@@ -761,6 +931,9 @@ def gameplay(args):
         previous = recorder(directory / "previous-bench.tsv")
 
     def collect():
+        if sampler:
+            trial["psp_cadence"] = sampler.collect()
+            trial["performance_scope"] = trial["psp_cadence"]["scope"]
         if not args.live_meta:
             return
         raw = directory / "bench.tsv"
@@ -792,7 +965,9 @@ def gameplay(args):
         old_handler = signal.signal(signal.SIGTERM, interrupted)
         try:
             observe = observer.observe if observer else lambda name: playbook.observed(directory, name, details=True)
-            playbook.execute(book, title["titleid"], device, observe, log, collect, attach=bool(args.attach))
+            playbook.execute(book, title["titleid"], device, observe, log, collect, attach=bool(args.attach),
+                             keep_open=args.keep_open or args.cadence or args.direct,
+                             before_action=sampler.before_action if sampler else lambda _: None)
             if args.live_meta:
                 run = directory / "run.tsv"
                 ge("import", "live", metadata, directory / "bench.tsv", run)
@@ -969,6 +1144,13 @@ def main():
     mode.add_argument("--calibrate", action="store_true", help="record private operator observations for calibration")
     q.add_argument("--attach", metavar="PHASE", help="observe an already running game; skip launch and quit")
     q.add_argument("--through", metavar="PHASE", help="stop after this checkpoint (e.g. launch/input test)")
+    q.add_argument("--keep-open", action="store_true", help="leave the title open for operator exit")
+    q.add_argument("--direct", action="store_true", help="launch through regular Adrenaline using the bubble only as metadata")
+    q.add_argument("--psp-path", help="with --direct, use an explicitly allowlisted path instead of bubble metadata")
+    q.add_argument("--cadence", action="store_true", help="measure held-input PSP output with installed stock sampler")
+    q = add("cadence-setup", cadence_setup, "temporarily install or restore the stock PSP sampler", True)
+    q.add_argument("--idle", action="store_true", help="confirm Adrenaline is closed at LiveArea")
+    q.add_argument("--remove", action="store_true", help="restore the stock plugin list and remove sampler files")
     add("gameplay-list", lambda _: {"playbooks": list(game_books())}, "list bundled commercial playbooks")
     add("gameplay-all", gameplay_all, "run assisted functional trials for the configured games", True)
     q = add("gameplay-compare", gameplay_compare, "compare compatible commercial GB1 recorder windows")

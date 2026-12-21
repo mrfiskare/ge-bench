@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import bench
 import playbook
+import psp_cadence
 
 TAI = b"*KERNEL\nur0:tai/some.skprx\n*main\nur0:tai/other.suprx\n"
 
@@ -124,6 +125,28 @@ class Gameplay(unittest.TestCase):
             (trials[1] / "result.json").write_text(json.dumps({**complete, "game": "different"}), encoding="utf-8")
             with self.assertRaisesRegex(bench.Failure, "conditions differ"):
                 bench.gameplay_compare(args)
+
+
+class Cadence(unittest.TestCase):
+    def trace(self):
+        return ["pc1\tstart\ttoken\ty", *[
+            f"pc1\ts\t{16667*i}\t{(0xfffffffe+i)&0xffffffff}\t{-1 if not i else int(i % 2 == 0)}\t80"
+            for i in range(600)], f"pc1\tend\t600\t{16667*600}\t598\t0"]
+
+    def test_repeat_and_change_counts_are_not_refresh_rate(self):
+        report = psp_cadence.summarize("\n".join(self.trace()), "token", "y")
+        self.assertEqual((report["samples"], report["changes"], report["same_sampled_pixels"]), (600, 299, 300))
+        self.assertAlmostEqual(report["observed_picture_changes_per_s"], 29.8994, places=4)
+        self.assertAlmostEqual(report["picture_interval_ms"]["p95"], 33.334)
+
+    def test_rejects_missing_stale_short_and_invalid_samples(self):
+        lines = self.trace()
+        for bad in (lines[:-1], lines[:2] + lines[3:], [*lines[:-1], "pc1\tend\t600\t1\t598\t0"],
+                    lines[:20] + ["pc1\ts\t0\t1\t9\t80"] + lines[21:]):
+            with self.assertRaises(ValueError):
+                psp_cadence.summarize("\n".join(bad), "token", "y")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            psp_cadence.summarize("\n".join(lines), "different", "y")
 
 
 class FakeVita:

@@ -1,5 +1,24 @@
 # Commercial PSP games on a physical Vita — 2026-12-21
 
+## M3.2 — measured stock gameplay on Adrenaline 8.0.2
+
+One valid assisted stock trial per game, launched manually from regular Adrenaline after direct-launch failures. The same save and Max Spec Trial Race were confirmed on screen; the owner verified movement and release. No NativeRes renderer was installed. NFS exited successfully via the PSP quit-to-XMB menu, followed by closing the Vita LiveArea card.
+
+| Game and input | Held window | PSP vblank samples | Changed / same sampled pictures | Sampled picture changes/s | Change interval p50 / p95 / p99 | Sampler work mean / max |
+|---|---:|---:|---:|---:|---:|---:|
+| God of War — Down, same save | 10.059911 s | 603 | 328 / 274 | **32.60** | 33.347 / 50.077 / 100.503 ms | 93.24 / 1099 µs |
+| NFS Underground Rivals — Cross, agreed race | 10.044696 s | 602 | 298 / 303 | **29.67** | 33.366 / 33.877 / 34.628 ms | 80.56 / 1398 µs |
+
+One trial per row is the initial reference. The PSP vblank sample rates were 59.94 and 59.93/s. The reported work is PSP-clock time from vblank wake through controller check and sample completion (about 0.56% and 0.48% of the respective windows in aggregate). It includes scheduler interruptions; this is not an instrumented/uninstrumented A/B overhead test. Sparse output sampling can miss changes outside the grid or count updates within a picture; these values are not simulation FPS, submission counts, or Vita panel cadence. Native rendering, presentation and fallback are outside this stock recorder's scope. No further stock repetitions were collected.
+
+**Direct-launch findings.** The paths resolved to installed PSP EBOOT packages. The first God of War test reached the VSH helper but its digital loadexec form returned `0x80020001`. The VitaXMB-style EBOOT call reached the expected game boot context but the device returned to XMB before the owner saw gameplay. The helper now waits for a persistent game context to avoid accepting that early transition. The subsequent NFS attempt returned Vita error `C1-2585-3` starting regular Adrenaline and produced no PSP acknowledgement. Neither launch is verified for gameplay. Cleanup restored the PSP plugin list; the full checked plugin-config snapshot matched and no temporary files remained.
+
+**Original NativeRes reference.** The owner previously used an official upstream release; the exact version is unknown. The M0 source has the same code as upstream `v0.4.0` (the additional changes at `0ace4bec` were documentation and ignore rules), but the M3.1 recorder-on binary is not the published release. For M3.2, the unmodified upstream `v0.4.0` SUPRX was downloaded and read back with digest `c610649531adf17c390cbca63cd6ee154d0518d1f6dc2f8c7152b8ec6ee502e0`. Its release notes report NFS race support and slow God of War; these are upstream observations, not measurements on this Vita.
+
+After the documented normal reboot, regular Adrenaline reached the XMB and NFS reached the race. The startup log confirmed the official Vita plugin, hook installation, PSP PRX self-install and `PSP side running, a game started`. It also warned that the NativeRes Settings entry was not installed. The owner saw PSP-looking output and no native rendering was confirmed. A restart with the documented `gamefps=1` diagnostic option black-screened before XMB, with Vita initialization but no PSP game-start marker; no overlay values were collected. This does not isolate the cause to the diagnostic option, recorder instrumentation, or renderer. The official files were removed, the device rebooted, original configurations matched byte-for-byte, and the owner confirmed stock Adrenaline reached the XMB. A working original native-rendering performance baseline remains unverified.
+
+## M3.1 — assisted pilot and M0 deployment
+
 **Partial validation.** Both games reached playable stock gameplay with assisted checkpoints. No trial measured gameplay FPS or demonstrated native rendering. The first M0 compatibility check uncovered a launch-path difference and a hang that required a hard reset. Device configuration was verified after recovery.
 
 ## Observed trials

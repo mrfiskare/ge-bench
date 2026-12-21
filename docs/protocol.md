@@ -186,6 +186,37 @@ Keep raw trial directories, screenshots and save details private. A checkpoint p
 
 See the [physical-Vita commercial pilot report](commercial-game-benchmarks.md) for what has been verified.
 
+### Stock PSP sampled picture cadence
+
+The synthetic stock workload counts its own render loop and logs `OBSERVED`; commercial software supplies
+neither this marker nor its frame counts. GB1 observes NativeRes's PSP flip events through the NativeRes Vita
+plugin and has a fixed first-flip-driven window. This stock sampler uses neither instrumentation path.
+
+Build with `sh device/build.sh` in the SDK environment. With Adrenaline closed and the stock profile active,
+run `python tools/bench.py cadence-setup --idle`. The sampler adds one PSP game plugin entry to the existing
+`plugins.txt`; it does not edit taiHEN, Adrenaline binaries, saves, or game files.
+
+```sh
+python tools/bench.py gameplay chains-of-olympus --attach gameplay-started --supervised --cadence
+python tools/bench.py gameplay underground-rivals --attach race-started --supervised --cadence
+python tools/bench.py cadence-setup --idle --remove
+```
+
+Enter each confirmed gameplay phase before attaching. The host arms the sampler before the primary ten-second
+hold and waits for a nonce-matched ready marker. The PSP sees the leading and trailing input edges at vblank;
+its monotonic clock bounds the interval. Each vblank compares a fixed 240-pixel grid of the active PSP buffer
+against the preceding grid, excluding padding, alpha and framebuffer address. It exports timestamps and
+change flags only, after release. Host validation checks the matching token, input mode, duration, record count,
+vblank continuity and completion. Cadence counts observed grid changes; no simulation FPS, framebuffer
+submission rate, Vita scanout, native rendering or fallback metrics are inferred. Sparse reads and sampling
+quantization can miss changes. Report the sampler's measured work separately from any paired overhead test.
+
+Adrenaline is left open for normal PSP quit-to-XMB and closing its Vita card. Close it before removing the
+sampler. `--remove` verifies that the PSP plugin list still matches the expected version before restoring it.
+`--direct` opts into the experimental VitaCompanion regular-Adrenaline launch path. Use either previously
+verified bubble metadata or `--psp-path` with an explicitly allowlisted path. A PSP boot acknowledgement is not
+a visual checkpoint; direct launch did not reach gameplay for either commercial title in the M3.2 tests.
+
 ## Recording by hand
 
 See [patch instructions](../patches/README.md). It adds only instrumentation,

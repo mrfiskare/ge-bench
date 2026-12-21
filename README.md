@@ -7,8 +7,8 @@ A small, reproducible benchmark and regression toolkit that separates PSP game p
 **Measure first. Optimize what matters.**
 
 **Status: working on the host, in Vita3K and on a physical Vita, measured so far with generated scenes only.**
-Both commercial playbooks have assisted physical-Vita gameplay pilots; comparative FPS and native rendering
-remain unverified. See the [commercial pilot report](docs/commercial-game-benchmarks.md). ge-bench is a Rust library and CLI
+Both commercial playbooks have assisted physical-Vita stock picture-cadence measurements; NativeRes
+performance and output remain unverified. See the [commercial benchmark report](docs/commercial-game-benchmarks.md). ge-bench is a Rust library and CLI
 without dependencies, an optional recorder patch for NativeRes, and one script that runs everything on a device.
 
 ## Quick start on a Vita or in Vita3K

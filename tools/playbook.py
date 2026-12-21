@@ -59,7 +59,7 @@ def validate(book):
 
 
 def execute(book, title, device, observe, record, collect=lambda: None,
-            clock=time.monotonic_ns, sleep=time.sleep, *, attach=False):
+            clock=time.monotonic_ns, sleep=time.sleep, *, attach=False, keep_open=False, before_action=lambda _: None):
     """Observe only between windows. Device holds always include their own release."""
     validate(book)
     origin = clock()
@@ -102,6 +102,7 @@ def execute(book, title, device, observe, record, collect=lambda: None,
                         raise PlaybookError(f"checkpoint rejected: {name}")
                     sleep(min(0.25, (deadline - now) / 1e9))
             else:
+                before_action(step)
                 log("action-start", **step)
                 if step.get("target"):
                     device("timed-input", step["ms"], step["target"], *step.get("axes", []))
@@ -118,7 +119,7 @@ def execute(book, title, device, observe, record, collect=lambda: None,
         errors = []
         # A timed request can have executed even if its acknowledgement was lost.
         commands = [("release", "all")]
-        if not attach:
+        if not attach and not keep_open:
             commands.append(("quit", title))
         for args in commands:
             try:
