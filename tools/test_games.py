@@ -244,7 +244,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root, self.vita, self.said = Path(temp.name), Vita(), []
+        self.root, self.vita, self.said = Path(temp.name).resolve(), Vita(), []
         self.references = games.References(self.root / "references")
         for name in ("xmb/ready", "xmb/game-column", "xmb/memory-stick", "game/xmb-entry", "game/menu", "game/playing"):
             picture = (*SIZE, image(name.split("/")[1]))
