@@ -30,7 +30,8 @@
 
 static uint64_t deadline; // 0: not armed
 static uint8_t small[HEADER + SMALL_W * SMALL_H * 3];
-static struct { uint32_t us, hash; } samples[SAMPLES];
+#define ROWS 17
+static struct { uint32_t us, changed, base; } samples[SAMPLES];
 
 static int save(const char *path, const void *data, unsigned size) {
     SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
@@ -95,22 +96,25 @@ static int picture(const char *token, int full) {
     return result;
 }
 
-// 32 x 17 points of the displayed picture. The buffer's address does not matter, only its content.
-static int look(uint32_t *hash) {
+// 32 points in each of 17 rows of the displayed picture. The rows are kept apart, because a picture can be
+// replaced while it is read: some rows then change one vblank later than others, but each only once.
+static int look(uint32_t hashes[ROWS], uint32_t *base) {
     SceDisplayFrameBuf frame;
     if (!displayed(&frame)) return 0;
-    uint32_t h = 2166136261u;
-    for (unsigned y = 0; y < 17; y++) {
-        const volatile uint32_t *row =
-            (const volatile uint32_t *)frame.base + ((2 * y + 1) * frame.height / 34) * frame.pitch;
+    for (unsigned y = 0; y < ROWS; y++) {
+        const volatile uint32_t *row = (const volatile uint32_t *)frame.base +
+                                       ((2 * y + 1) * frame.height / (2 * ROWS)) * frame.pitch;
+        uint32_t h = 2166136261u;
         for (unsigned x = 0; x < 32; x++) h = (h ^ (row[(2 * x + 1) * frame.width / 64] & 0xffffff)) * 16777619u;
+        hashes[y] = h;
     }
-    *hash = h;
+    *base = (uint32_t)(uintptr_t)frame.base;
     return 1;
 }
 
 static void sample(const char *token) {
-    static char text[SAMPLES * 24 + 128];
+    static char text[SAMPLES * 32 + 128];
+    uint32_t now_rows[ROWS], old_rows[ROWS];
     int n = sceClibSnprintf(text, sizeof(text), "gg1\tready\t%s\n", token);
     uint64_t start = sceKernelGetSystemTimeWide();
     if (save(DIR "/sample.tsv", text, n) < 0) return;
@@ -124,13 +128,18 @@ static void sample(const char *token) {
         if (now < WARMUP_US) continue;
         if (now >= WARMUP_US + SAMPLE_US || count == SAMPLES) break;
         samples[count].us = (uint32_t)now;
-        if (!look(&samples[count].hash)) { bad = 1; break; }
+        if (!look(now_rows, &samples[count].base)) { bad = 1; break; }
+        samples[count].changed = 0;
+        for (unsigned y = 0; y < ROWS; y++) {
+            if (count && now_rows[y] != old_rows[y]) samples[count].changed |= 1u << y;
+            old_rows[y] = now_rows[y];
+        }
         count++;
     }
     n = sceClibSnprintf(text, sizeof(text), "gg1\tstart\t%s\n", token);
     for (unsigned i = 0; i < count; i++)
-        n += sceClibSnprintf(text + n, sizeof(text) - n, "s\t%u\t%d\n", (unsigned)samples[i].us,
-                             i && samples[i].hash != samples[i - 1].hash);
+        n += sceClibSnprintf(text + n, sizeof(text) - n, "s\t%u\t%05x\t%08x\n", (unsigned)samples[i].us,
+                             (unsigned)samples[i].changed, (unsigned)samples[i].base);
     n += sceClibSnprintf(text + n, sizeof(text) - n, "%s\t%u\n", bad ? "error" : "end", count);
     save(DIR "/sample.tsv", text, n);
 }

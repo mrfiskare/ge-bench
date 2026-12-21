@@ -49,7 +49,7 @@ XMB_ROUTE = [
     {"seek": "xmb/game-column", "press": "right", "times": 8},
     {"press": "up", "times": 8},
     {"seek": "xmb/memory-stick", "press": "down", "times": 8},
-    {"press": "cross"},
+    {"press": "cross", "pause": 4},  # the list has to load
     {"seek": "GAME/xmb-entry", "press": "down", "times": 60},
     {"press": "cross"},
 ]
@@ -331,6 +331,10 @@ class Console:
         """Get back to a working LiveArea, by the gentlest means that work."""
         self.say(f"Recovering: {why}")
         if self.answers():
+            if 0 < self.armed_until <= self.clock():
+                self.armed_until = 0  # its time ran out while we were waiting, and now it is back
+                self.sleep(15)
+                return "restarted by the guard"
             if self.auto_restart:
                 try:
                     self.raw("reboot", "--yes", "--wait", timeout=240)
@@ -593,16 +597,20 @@ def read_sample(text, token):
     lines = text.splitlines()
     if len(lines) < 3 or lines[0] != f"gg1\tstart\t{token}" or not re.fullmatch(r"(end|error)\t\d+", lines[-1]):
         return None
-    rows = [tuple(map(int, line.split("\t")[1:])) for line in lines[1:-1]]
+    rows = [(int(us), int(changed, 16), base) for us, changed, base in (line.split("\t")[1:] for line in lines[1:-1])]
     if lines[-1] != f"end\t{len(rows)}":
         raise GameError("the guard could not read the displayed picture")
     seconds = (rows[-1][0] - rows[0][0]) / 1e6
     # A vblank that was missed could hide a change, so the count would not be comparable.
     if seconds < SAMPLE - 0.2 or len(rows) < 0.97 * seconds * 59.94:
         raise GameError("the picture count missed vblanks")
-    changes = [us for us, changed in rows if changed]
-    return {"changes_per_s": round(len(changes) / seconds, 2), "interval_ms": intervals(changes),
-            "vblanks": len(rows)}
+    # A picture that is replaced while it is read changes some rows now and the others at the next vblank. Each row
+    # still changes once per picture, so the busiest row counts pictures and the whole grid would count some twice.
+    changes = max(([us for us, changed, _ in rows if changed >> row & 1] for row in range(17)), key=len)
+    return {"changes_per_s": round(len(changes) / seconds, 2), "interval_ms": intervals(changes), "vblanks": len(rows),
+            "vblanks_with_any_change": sum(changed != 0 for _, changed, _ in rows),
+            "vblanks_with_partial_change": sum(changed not in (0, 0x1ffff) for _, changed, _ in rows),
+            "buffers": len({base for _, _, base in rows})}
 
 
 def read_recording(text):
@@ -640,6 +648,7 @@ class Measurement:
         self.console, self.recorder = console, recorder
         self.token = secrets.token_hex(8)
         self.earliest = self.released = None
+        self.texts = {}  # the raw files
 
     def before_action(self):
         console = self.console
@@ -677,15 +686,17 @@ class Measurement:
             raise GameError("the button was pressed too late for the measured window; the connection was slow")
 
         def sample():
-            return read_sample((self.console.get(f"{GUARD_DIR}/sample.tsv") or b"").decode("utf-8", "replace"),
-                               self.guard_token)
+            text = (self.console.get(f"{GUARD_DIR}/sample.tsv") or b"").decode("utf-8", "replace")
+            if text.startswith("gg1\tstart"):
+                self.texts["sample"] = text
+            return read_sample(text, self.guard_token)
         result = {"picture": self.console.wait(sample, 15, "the picture count")}
         if self.recorder:
             def recording():
                 text = (self.console.get(f"{NATIVERES}/bench.tsv") or b"").decode("utf-8", "replace")
                 return text if re.search(r"^gb1\t(end|error)\t0\t0$", text, re.M) else None
-            self.raw = self.console.wait(recording, 20, "the recording")
-            result["recorder"] = read_recording(self.raw)
+            self.texts["bench"] = self.console.wait(recording, 20, "the recording")
+            result["recorder"] = read_recording(self.texts["bench"])
         return result
 
 
@@ -747,6 +758,7 @@ def follow(console, watcher, route, log):
         else:
             for _ in range(step.get("times", 1)):
                 press(step["press"])
+            console.sleep(step.get("pause", 0))
 
 
 def trial(console, watcher, book, game, profile, directory, *, launch_only=False, shortcut=None):
@@ -831,8 +843,6 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                          attach=True, before_action=before)
         if measurement:
             result["measured"] = measurement.collect()
-            if recorder:
-                (directory / "bench.tsv").write_text(measurement.raw, encoding="utf-8", newline="\n")
         (directory / "screen.png").write_bytes(png(console.picture("full")))
         result["outcome"] = PASSED
     except Frozen as error:
@@ -855,6 +865,10 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         except GameError as error:
             result.setdefault("error", str(error))
         timeline.close()
+        for name in ("sample", "bench"):
+            text = measurement and measurement.texts.get(name)
+            if text:  # also from a run that failed
+                (directory / f"{name}.tsv").write_text(text, encoding="utf-8", newline="\n")
     if loading and result["outcome"] != PASSED:
         shortcut.give_up()  # the next run takes the menus again
     try:
@@ -975,7 +989,7 @@ def markdown(summary):
                 lines += ["", f"Frames that {profile} did not take, all runs, from launch: "
                           + ", ".join(f"{reason} {count}" for reason, count in e["rejected_because"].items()) + "."]
         lines.append("")
-    lines += [f"Measured during {SAMPLE} s of a {HOLD} s button press. Picture changes are counted on 32 x 17 points of the "
+    lines += [f"Measured during {SAMPLE} s of a {HOLD} s button press. Picture changes are counted on 17 rows of 32 points of the "
               "displayed picture at every vblank, the same way in every setup. They can miss a change that touches none of "
               "these points, and they are not the game's own frame count.", ""]
     return "\n".join(lines)

@@ -159,9 +159,17 @@ class Vita:
             else:
                 self.files[f"{games.GUARD_DIR}/sample.tsv"] = f"gg1\tready\t{found[1]}\n".encode()
                 every = round(60 / self.rate)
-                rows = [f"s\t{4000000 + round(i * 1e6 / 59.94)}\t{int(i > 0 and i % every == 0)}" for i in range(299)]
+                rows = [f"s\t{4000000 + round(i * 1e6 / 59.94)}\t{self.rows(i, every):05x}\t74000000" for i in range(299)]
                 text = "\n".join([f"gg1\tstart\t{found[1]}", *rows, f"end\t{len(rows)}", ""]).encode()
                 self.later(9, f"{games.GUARD_DIR}/sample.tsv", text)
+
+    torn = False
+
+    def rows(self, i, every):
+        """Which rows changed at this vblank. Torn: the lower half follows one vblank later."""
+        if self.torn:
+            return (0x000ff if i and i % every == 0 else 0) | (0x1ff00 if i > 1 and i % every == 1 else 0)
+        return 0x1ffff if i and i % every == 0 else 0
 
     def later(self, seconds, path, data):
         self.pending.append((self.now + seconds, lambda: self.files.__setitem__(path, data)))
@@ -282,6 +290,15 @@ class Trials(Case):
         self.assertNotIn("recorder", result["measured"])
         self.assertEqual((self.folder / "screen.png").read_bytes()[:4], b"\x89PNG")
         self.assertIsNone(self.vita.app)
+
+    def test_a_picture_replaced_while_it_is_read_counts_once(self):
+        self.prepared()
+        self.vita.torn = True
+        picture = self.trial()["measured"]["picture"]
+        self.assertAlmostEqual(picture["changes_per_s"], 29.8, delta=0.3)
+        self.assertGreater(picture["vblanks_with_any_change"], 290)
+        self.assertEqual(picture["vblanks_with_partial_change"], picture["vblanks_with_any_change"])
+        self.assertTrue((self.folder / "sample.tsv").is_file())
 
     def test_nativeres_adds_its_own_counts_and_reasons(self):
         self.prepared("fork")
