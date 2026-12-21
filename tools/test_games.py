@@ -545,6 +545,16 @@ class Pictures(Case):
         self.assertTrue(self.references.matches("game/second", other))
         self.assertFalse(self.references.matches("game/second", one))
 
+    def test_xmb_opens_on_a_screen_it_also_looks_for(self):
+        references = games.References(self.root / "new")
+        shown = (24, 14, image("game-column"))
+        references.add("xmb/ready", shown, shown)
+        references.add("xmb/game-column", shown, shown)
+        with self.assertRaisesRegex(games.GameError, "same_as"):
+            references.add("xmb/memory-stick", shown, shown)
+        references.add("xmb/memory-stick", shown, shown, same_as=["xmb/game-column"])
+        self.assertTrue(references.matches("xmb/memory-stick", shown))
+
     def test_teaching_once_lets_the_next_run_go_alone(self):
         self.references = games.References(self.root / "new")
         self.prepared()

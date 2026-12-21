@@ -58,7 +58,7 @@ python tools/bench.py games-learn chains-of-olympus
 It saves a picture, names the file and waits for an answer file next to it. `{"result": "pass"}` means this is the
 screen, `next` presses the button once more, `wait` takes another picture, and `fail` stops. Where screens differ only
 in a highlighted line, or have a moving background, add `"region": [left, top, width, height]` in fractions of the
-screen. The test refuses a picture that it could confuse with another screen of the same game. An AI agent can do
+screen. The test refuses a picture that it could confuse with another screen of the same game; if both really are the same screen, name the other one in `"same_as": ["xmb/game-column"]`. An AI agent can do
 this by looking at the pictures. They stay in `local/references/`. If a screen looks different with NativeRes, repeat
 with `--profile fork`; a screen can have several pictures.
 

@@ -40,10 +40,11 @@ UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
 MAX_FREEZES = 2
 PASSED = "passed"
+READY = "xmb/ready"
 
 # From a fresh XMB to the running game. Every "seek" presses a button until the screen shows what it looks for.
 XMB_ROUTE = [
-    {"see": "xmb/ready", "timeout": 90},
+    {"see": READY, "timeout": 90},
     {"press": "left", "times": 8},
     {"seek": "xmb/game-column", "press": "right", "times": 8},
     {"press": "up", "times": 8},
@@ -134,8 +135,10 @@ class References:
         folder = self.root / group
         return [f"{group}/{p.name}" for p in sorted(folder.iterdir()) if p.is_dir()] if folder.is_dir() else []
 
-    def add(self, name, small, full, region=None, tolerance=None):
-        """Save a screen, unless the pictures could not tell it from another one of the same game."""
+    def add(self, name, small, full, region=None, tolerance=None, same_as=()):
+        """Save a screen, unless the pictures could not tell it from another one of the same game.
+
+        `same_as` names screens that really are the same, such as a menu whose first line is already selected."""
         region = region or [0, 0, 1, 1]
         tolerance = 0.04 if tolerance is None else tolerance
         if (len(region) != 4 or not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in region)
@@ -143,8 +146,11 @@ class References:
             raise GameError("a region is [left, top, width, height] in fractions of the screen", 2)
         for other in self.names(name.split("/")[0]):
             for saved, _, _ in self.of(other):
-                if other != name and difference(small, saved, region) <= tolerance:
-                    raise GameError(f"{name} looks like {other} there; choose a region where they differ", 2)
+                # "The XMB is up" may be any of its screens: it opens where it was left.
+                if (other != name and other not in same_as and READY not in (name, other)
+                        and difference(small, saved, region) <= tolerance):
+                    raise GameError(f"{name} looks like {other} there; choose a region where they differ, "
+                                    "or name it in same_as if it is the same screen", 2)
         folder = self.root / name
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / hashlib.sha256(small[2]).hexdigest()[:12]
@@ -522,7 +528,8 @@ class Teacher(Watcher):
         reply = self.console.wait(answer, seconds, f"an answer about {name}", 1)
         if reply["result"] == "pass":
             try:
-                self.references.add(name, small, full, reply.get("region"), reply.get("tolerance"))
+                self.references.add(name, small, full, reply.get("region"), reply.get("tolerance"),
+                                    reply.get("same_as") or ())
             except GameError as error:
                 self.say(str(error))
                 return {"result": "wait"}
@@ -773,7 +780,7 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         if loading:
             console.start(lambda: console.call("launch", APP))
             log("adrenaline")
-            watcher.see("xmb/ready", 90)
+            watcher.see(READY, 90)
             log("savestate-load")
             console.savestate("load", shortcut.saved)
         elif result["launch"] == "helper":
