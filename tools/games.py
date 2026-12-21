@@ -311,6 +311,8 @@ class Console:
             except GameError as error:
                 self.say(f"quit: {error}")  # also when it had already closed by itself
             self.sleep(3)
+            if not self.names(GUARD_DIR):
+                return "closed"  # no guard has run since the plugins changed, so there is nobody to ask
             token = self.ask("small")
             self.sleep(3)
             if parse_picture(self.get(f"{GUARD_DIR}/picture") or b"", token):

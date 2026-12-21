@@ -215,6 +215,8 @@ class Vita:
                 raise Error(f"vitactl download: Remote file does not exist: {rest[0]}", 1)
             Path(rest[1]).write_bytes(self.files[rest[0]])
         elif name == "upload":
+            if rest[1].startswith(games.GUARD_DIR) and not any(p.startswith(games.GUARD_DIR) for p in self.files):
+                raise Error("vitactl upload: 550 no such directory", 1)
             assert rest[1] in games.WRITE_ROOTS, rest[1]
             self.files[rest[1]] = Path(rest[0]).read_bytes()
         elif name == "delete":
@@ -384,6 +386,10 @@ class Freezes(Case):
             self.assertEqual(self.trial()["outcome"], "passed")
         self.vita.sleep(1000)
         self.assertEqual(self.vita.restarts, 0)
+
+    def test_closing_before_adrenaline_ever_ran(self):
+        self.prepared()
+        self.assertEqual(self.console.close(), "closed")
 
     def test_short_loss_of_wifi_is_survived(self):
         self.prepared()
