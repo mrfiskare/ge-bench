@@ -16,6 +16,13 @@ vita-make-fself -c "$OUT/env/probe.velf" "$OUT/env/eboot.bin"
 vita-mksfoex -s TITLE_ID=VITACT001 -s APP_VER=01.00 'ge-bench env' "$OUT/env/param.sfo"
 vita-pack-vpk -s "$OUT/env/param.sfo" -b "$OUT/env/eboot.bin" "$OUT/envprobe.vpk"
 
+mkdir -p "$OUT/guard"
+arm-vita-eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror device/guard/main.c -Wl,-q -nostartfiles -nostdlib \
+    -o "$OUT/guard/guard.elf" -lSceDisplay_stub -lSceSysmem_stub -lScePower_stub -lSceLibKernel_stub \
+    -lSceKernelThreadMgr_stub -lSceKernelModulemgr_stub -lSceIofilemgr_stub -lSceCompat_stub -ltaihen_stub -lgcc
+vita-elf-create -e device/guard/exports.yml "$OUT/guard/guard.elf" "$OUT/guard/guard.velf"
+vita-make-fself -c "$OUT/guard/guard.velf" "$OUT/gebench_guard.suprx"
+
 for part in scene autoboot cadence; do
     rm -rf "$OUT/psp/$part"
     cp -r "device/$part" "$OUT/psp/$part"
@@ -24,4 +31,4 @@ for part in scene autoboot cadence; do
 done
 cp "$OUT/psp/scene/EBOOT.PBP" "$OUT/psp/autoboot/gebench_boot.prx" "$OUT/"
 cp "$OUT/psp/cadence/gebench_cadence.prx" "$OUT/"
-ls -l "$OUT"/*.vpk "$OUT"/*.PBP "$OUT"/*.prx
+ls -l "$OUT"/*.vpk "$OUT"/*.suprx "$OUT"/*.PBP "$OUT"/*.prx

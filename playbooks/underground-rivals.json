@@ -1,11 +1,7 @@
 {
   "game": "Need for Speed: Underground Rivals",
   "steps": [
-    {"checkpoint": "intro-playing", "expect": "The skippable game intro is actually playing."},
-    {"ms": 2000, "window": "intro-rendering"},
-    {"checkpoint": "intro-skippable", "not_before_ms": 31000, "expect": "The intro is still on a screen where Cross skips it; no save or settings prompt."},
-    {"ms": 100, "target": "cross"},
-    {"checkpoint": "start-prompt", "not_before_ms": 40000, "after_action_ms": 8500, "expect": "The title screen is showing the Start prompt and the intro transition has finished."},
+    {"checkpoint": "start-prompt", "not_before_ms": 75000, "expect": "The title screen is showing the Start prompt. The intro is a video and ends there by itself."},
     {"ms": 100, "target": "start"},
     {"checkpoint": "race-now-selected", "not_before_ms": 50000, "expect": "Race Now is highlighted in the main menu."},
     {"ms": 2000, "window": "menu-rendering"},
@@ -15,6 +11,6 @@
     {"checkpoint": "race-started", "not_before_ms": 70000, "expect": "Countdown is over; the car is stationary and controllable at the start of the agreed race."},
     {"ms": 9000, "window": "stationary-race"},
     {"ms": 10000, "target": "cross", "window": "driving"},
-    {"checkpoint": "acceleration-observed", "expect": "The car accelerated in response to Cross and throttle was released; note the trajectory, HUD, defects and divergence. Do not finish the race or save."}
+    {"checkpoint": "acceleration-observed", "judge": "moved", "expect": "The car accelerated in response to Cross and throttle was released; note the trajectory, HUD, defects and divergence. Do not finish the race or save."}
   ]
 }

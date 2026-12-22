@@ -132,6 +132,12 @@ reset the timer while they run.
 the newest 10 good and 10 failed runs of each kind stay in `local/runs/`, and 5 backups of the Vita's own files.
 `bench.py keep RUN` protects a baseline.
 
+## Real games without supervision
+
+`games`, `launch-test` and `games-learn` run the playbooks below without a person, measure stock and NativeRes in
+the same way and recover from most crashes. See [real-games.md](real-games.md). They work with stock Adrenaline on a
+Vita. The supervised commands below remain until NativeRes has been measured this way too.
+
 ## Commercial gameplay playbooks
 
 The two [playbooks](../playbooks) are calibration templates. First verify the installed bubble's metadata
