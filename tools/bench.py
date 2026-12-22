@@ -1004,7 +1004,7 @@ def games_config():
         if not (known and isinstance(config.get("auto_restart", False), bool)
                 and isinstance(config.get("savestates", True), bool) and "stock" in profiles
                 and not profiles["stock"] and set(chosen) <= set(game_books()) and chosen
-                and all(set(p) <= {"plugin", "recorder"} for p in profiles.values())
+                and all(set(p) <= {"plugin", "recorder", "frames"} for p in profiles.values())
                 and all(set(g) <= {"launch", "path", "route"} for g in chosen.values())):
             raise ValueError("unexpected contents")
         for game in chosen.values():

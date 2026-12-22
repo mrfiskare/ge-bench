@@ -506,6 +506,23 @@ class Installing(Case):
         self.setup.end(self.deployment)
         self.assertEqual(self.vita.files, before)
 
+    def test_recorded_frames_are_moved_to_the_pc(self):
+        self.prepared("fork")
+        self.profiles["fork"]["frames"] = True
+        first, last = games.FRAMES[0], games.FRAMES[-1]
+        self.vita.files.update({first: b"one", last: b"two", f"{games.NATIVERES}/config.txt": b"theirs"})
+        self.assertEqual(self.trial("fork")["frames"], 2)
+        self.assertEqual((self.folder / "frames" / "ge-frame-00.bin").read_bytes(), b"one")
+        self.assertFalse({first, last} & set(self.vita.files))
+        self.vita.files[first] = b"left behind"
+        self.setup.end(self.deployment)
+        self.assertNotIn(first, self.vita.files)
+        self.assertEqual(self.vita.files[f"{games.NATIVERES}/config.txt"], b"theirs")
+        self.vita.files[first] = b"from someone else"
+        with self.assertRaisesRegex(games.GameError, "recorded frames"):
+            self.setup.begin(self.root / "again")
+        self.assertIn(first, self.vita.files)
+
     def test_changes_made_by_others_survive(self):
         self.prepared("fork")
         self.trial("fork")
