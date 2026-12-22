@@ -109,6 +109,15 @@ def difference(one, other, region=(0, 0, 1, 1)):
     return different / ((x1 - x0) * (y1 - y0))
 
 
+def shrink(picture, size=(240, 136)):
+    """The small picture that the guard would have made of this full one: the same points."""
+    width, height, rgb = picture
+    if width <= size[0]:
+        return picture
+    starts = [((y * height // size[1]) * width + x * width // size[0]) * 3 for y in range(size[1]) for x in range(size[0])]
+    return (*size, b"".join(rgb[i:i + 3] for i in starts))
+
+
 def blank(picture):
     """Nothing on the screen but one colour."""
     first = picture[2][:3] * (picture[0] * picture[1])
@@ -517,7 +526,8 @@ class Teacher(Watcher):
         """The answer to a fresh picture: pass (this is it), next (press once more), wait, or fail."""
         self.count += 1
         stem = self.directory / f"{self.count:03}-{name.replace('/', '-')}"
-        full, small = self.console.picture("full"), self.console.picture()
+        full = self.console.picture("full")
+        small = shrink(full)  # not a second picture: an animated screen would have changed
         stem.with_suffix(".png").write_bytes(png(full))
         self.say(f"{name}: {expect}\n  look at {stem.with_suffix('.png')}\n  answer in {stem.with_suffix('.json')}, "
                  'for example {"result": "pass", "evidence": "...", "region": [0.1, 0.4, 0.3, 0.1]}')

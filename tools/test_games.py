@@ -572,6 +572,24 @@ class Pictures(Case):
         references.add("xmb/memory-stick", shown, shown, same_as=["xmb/game-column"])
         self.assertTrue(references.matches("xmb/memory-stick", shown))
 
+    def test_the_saved_picture_is_the_one_that_was_shown(self):
+        full = (480, 272, bytes(v for y in range(272) for x in range(480) for v in (x % 256, y % 256, 7)))
+        small = games.shrink(full)
+        self.assertEqual((small[:2], len(small[2])), ((240, 136), 240 * 136 * 3))
+        self.assertEqual(small[2][(5 * 240 + 9) * 3:][:3], bytes((18, 10, 7)))
+        asked = []
+
+        class Screen:
+            def picture(self, size="small"):
+                asked.append(size)
+                return full
+
+            def wait(self, look, *_):
+                return {"result": "pass"}
+        (self.root / "shown").mkdir()
+        games.Teacher(Screen(), self.references, "game", self.root / "shown", say=lambda _: None).show("game/new", "?")
+        self.assertEqual((asked, self.references.of("game/new")[0][0]), (["full"], small))
+
     def test_teaching_once_lets_the_next_run_go_alone(self):
         self.references = games.References(self.root / "new")
         self.prepared()
