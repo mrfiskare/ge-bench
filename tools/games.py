@@ -42,6 +42,7 @@ WARMUP, SAMPLE, HOLD = 4, 5, 10
 ANSWER = 60  # seconds the recorder may take to answer; a heavy game leaves its thread little time
 PICTURE = {"small": 12, "full": 60}  # seconds a picture may take; a full one is slow when a build draws one frame a second
 PATIENCE_MS, LOOK_EVERY = 300000, 15  # with "look_s": the least time for a checkpoint, and seconds between its pictures
+UNSURE, BURST = 90, 5  # with "look_s": seconds before a harmless step goes on unrecognized, and small pictures in a row
 PRESS_AGAIN = 6  # seconds an unchanged menu is watched before its button is pressed once more
 UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
@@ -544,6 +545,8 @@ class Watcher:
         self.before = None
         self.lines = {}  # screen: where the playbook says that its white letters decide
         self.waiting = {}  # checkpoint: since when, or None once its button was pressed again
+        self.unsure = None  # seconds after which a checkpoint with "anyway" is passed without being recognized
+        self.unrecognized, self.since = [], {}
 
     def name(self, name):
         return name.replace("GAME/", f"{self.game}/")
@@ -588,6 +591,10 @@ class Watcher:
                 and self.looks(f"{self.game}/{step['again']['from']}"):
             self.waiting[name] = None
             self.console.call("timed-input", 100, step["again"]["target"])
+        elif self.unsure and step.get("anyway") and \
+                self.console.clock() - self.since.setdefault(name, self.console.clock()) >= self.unsure:
+            self.unrecognized.append(step["checkpoint"])
+            return {"result": "pass", "evidence": f"NOT recognized as {name}; went on because the next input is harmless"}
         return None
 
 
@@ -886,6 +893,7 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
     measurement = None if launch_only else Measurement(console, recorder)
     watcher.lines = {f"{watcher.game}/{s['checkpoint']}": s["letters"] for s in book["steps"] if "letters" in s}
     look = 0 if launch_only else game.get("look_s", 0)
+    watcher.unsure = UNSURE if look else None
     book = without_start_times(until_first_checkpoint(book) if launch_only else book,
                                isinstance(watcher, Teacher), PATIENCE_MS if look else 0)
     hold = None if launch_only else measured_step(book)
@@ -950,14 +958,38 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                 unmeasured.append(error)
                 return None
 
+        sizes = ["full", "small"]
+
         def keep(name):
-            """A full picture for people. One that does not come is noted; only a lost Vita ends the trial."""
-            try:
-                (directory / f"{name}.png").write_bytes(png(console.picture("full")))
-            except Frozen:
-                raise
-            except GameError as error:
-                record({"event": "no-picture", "name": name, "error": str(error)})
+            """A picture for people. One that does not come is noted; only a lost Vita ends the trial."""
+            for size in list(sizes):
+                try:
+                    shown = console.picture(size)
+                except Frozen:
+                    raise
+                except GameError as error:
+                    record({"event": "no-picture", "name": name, "size": size, "error": str(error)})
+                    if size == "full":  # it would fail again and cost a minute each time
+                        sizes.remove(size)
+                else:
+                    (directory / f"{name}.png").write_bytes(png(shown))
+                    return
+
+        def look_on():
+            """Stay in the scene without any input. The small pictures in a row show flicker."""
+            until, count = console.clock() + look, 0
+            while console.clock() < until:
+                count += 1
+                begin = console.clock()
+                keep(f"scene-{count:02}")
+                for i in range(BURST):
+                    try:
+                        (directory / f"burst-{count:02}-{i + 1}.png").write_bytes(png(console.picture()))
+                    except Frozen:
+                        raise
+                    except GameError:
+                        break
+                console.sleep(max(0, min(begin + LOOK_EVERY, until) - console.clock()))
 
         def before(step):
             if hold and step == hold:
@@ -974,24 +1006,29 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                 if look:  # here, so that a slow picture does not use up the checkpoint's time
                     keep(f"at-{event['name']}")
 
-        playbook.execute(book, APP, console.call, (lambda name: watcher.observe(expects[name])) if launch_only else observe, record,
-                         clock=lambda: int(console.clock() * 1e9), sleep=console.sleep,
-                         attach=True, before_action=before)
+        try:
+            playbook.execute(book, APP, console.call, (lambda name: watcher.observe(expects[name])) if launch_only else observe, record,
+                             clock=lambda: int(console.clock() * 1e9), sleep=console.sleep,
+                             attach=True, before_action=before)
+        except playbook.PlaybookError:
+            if look:  # an unknown screen gets no input, but its pictures and the plugin's log are still worth having
+                record({"event": "look-at-unknown-screen"})
+                look_on()
+            raise
         if measurement:
             measured = measure(measurement.collect)
             if measured:
                 result["measured"] = measured
             if look:
                 log("look")
-                until, count = console.clock() + look, 0
-                while console.clock() < until:
-                    count += 1
-                    keep(f"scene-{count:02}")
-                    console.sleep(min(LOOK_EVERY, max(0, until - console.clock())))
+                look_on()
             if unmeasured:
                 raise unmeasured[0]
-        (directory / "screen.png").write_bytes(png(console.picture("full")))
-        result["outcome"] = PASSED
+        if look:
+            keep("screen")
+        else:
+            (directory / "screen.png").write_bytes(png(console.picture("full")))
+        result["outcome"] = "unrecognized" if watcher.unrecognized else PASSED
     except Frozen as error:
         result.update(outcome="console-frozen", error=str(error))
     except (GameError, playbook.PlaybookError) as error:
@@ -1016,6 +1053,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
             text = measurement and measurement.texts.get(name)
             if text:  # also from a run that failed
                 (directory / f"{name}.tsv").write_text(text, encoding="utf-8", newline="\n")
+    if watcher.unrecognized:
+        result["unrecognized"] = watcher.unrecognized
     if loading and result["outcome"] != PASSED:
         shortcut.give_up()  # the next run takes the menus again
     try:

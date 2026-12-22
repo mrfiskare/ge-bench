@@ -427,8 +427,35 @@ class Trials(Case):
             (_ for _ in ()).throw(games.GameError("no picture", 3))
         result, _, pictures = self.look("stock")
         self.assertEqual(result["outcome"], "passed", result)
-        self.assertNotIn("at-menu", pictures)
-        self.assertIn('"no-picture", "name": "at-menu"', (self.folder / "timeline.jsonl").read_text())
+        self.assertIn("at-menu", pictures, "the small picture takes its place")
+        timeline = (self.folder / "timeline.jsonl").read_text()
+        self.assertEqual(timeline.count('"no-picture"'), 1, "a full picture is not tried again and again")
+
+    def unknown(self, name):
+        real = games.Watcher.looks
+        return patch.object(games.Watcher, "looks", lambda watcher, screen: screen != name and real(watcher, screen))
+
+    def test_a_look_at_an_unknown_screen_gives_no_input(self):
+        self.prepared("fork")
+        with self.unknown("game/playing"):
+            result, seconds, pictures = self.look()
+        self.assertEqual((result["outcome"], result["reached"], result["closed"]), ("wrong-screen", "menu", "closed"), result)
+        self.assertLessEqual({"scene-01", "scene-04", "burst-01-5", "failure"}, set(pictures))
+        self.assertNotIn('"ms": 10000', (self.folder / "timeline.jsonl").read_text())
+        self.assertTrue((self.folder / "nativeres-log.txt").is_file())
+
+    def test_only_a_look_goes_on_past_an_unknown_screen_and_only_where_allowed(self):
+        self.prepared("fork")
+        steps = [dict(step) for step in BOOK["steps"]]
+        steps[2]["anyway"] = True
+        with patch.dict(BOOK, steps=steps), self.unknown("game/playing"):
+            result, _, _ = self.look()
+            self.assertEqual((result["outcome"], result["unrecognized"]), ("unrecognized", ["playing"]), result)
+            self.assertIn("recorder", result["measured"])
+            self.assertEqual(self.trial("fork")["outcome"], "wrong-screen")
+        steps[2]["anyway"] = 1
+        with self.assertRaises(games.playbook.PlaybookError):
+            games.playbook.validate({**BOOK, "steps": steps})
 
     def test_a_slow_answer_of_the_recorder_or_a_slow_picture_is_awaited(self):
         self.prepared()

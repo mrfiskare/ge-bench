@@ -68,6 +68,10 @@ Build once with `python tools/bench.py build`. Then write `local/games.json`, wh
   measured button press it stays in the scene for that many seconds with a picture about every 15 seconds, without more
   input. Checkpoints wait at least five minutes, for builds that draw one frame a second. An invalid measurement is
   reported only after the look. Make sure that standing still there is safe.
+  An unknown screen gets no input here either, but the test stays there for the same time and keeps pictures and the log.
+  A checkpoint with `"anyway": true` is passed after 90 seconds without being recognized, and the outcome is then
+  `unrecognized`. Only use it where the next input can do no harm on any screen that may be showing, such as Circle or the
+  stick, never before a button that confirms.
 - `route` replaces the way through the XMB; `XMB_ROUTE` in `tools/games.py` shows the format.
 
 Then show the test each screen once:
@@ -114,6 +118,7 @@ judge whether a native picture is also right. All of it stays in `local/`.
 | `passed` | The whole route, and a valid measurement |
 | `launch-error` | Adrenaline did not start, or the guard in it did not |
 | `not-measured` | The game reached the scene, but the numbers are missing or not valid; `error` says why |
+| `unrecognized` | With `look_s`: went on past a screen it did not know; `unrecognized` in `result.json` names it |
 | `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
 | `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
 | `console-frozen` | The Vita itself stopped answering |
