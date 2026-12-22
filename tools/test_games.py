@@ -186,7 +186,12 @@ class Vita:
             rows.append("gb1\terror\t0\t0" if self.recorder_error else "gb1\tend\t0\t0")
             self.later(11, f"{games.NATIVERES}/bench.tsv", "\n".join([*rows, ""]).encode())
 
+    lost_presses = 0
+
     def press(self, button, ms):
+        if self.screen == "menu" and self.lost_presses:
+            self.lost_presses -= 1
+            return
         if ms == 10000:
             self.sleep(self.input_delay + 10)
             if self.screen == "playing":
@@ -343,6 +348,22 @@ class Trials(Case):
         last = len(self.vita.commands) - self.vita.commands[::-1].index("timed-input")
         self.assertGreater(len(self.vita.commands) - last, 20, "only looks and cleanup followed")
         self.assertTrue((self.folder / "failure.png").is_file())
+
+    def test_a_lost_press_is_repeated_once_where_the_playbook_allows_it(self):
+        self.prepared()
+        self.vita.lost_presses = 1
+        self.assertEqual(self.trial()["outcome"], "wrong-screen")
+        steps = [dict(step) for step in BOOK["steps"]]
+        steps[2]["again"] = {"target": "cross", "from": "menu"}
+        with patch.dict(BOOK, steps=steps):
+            self.vita.lost_presses = 1
+            self.assertEqual(self.trial()["outcome"], "passed")
+            self.assertIn("after a second press", (self.folder / "timeline.jsonl").read_text())
+            self.vita.lost_presses = 2
+            self.assertEqual(self.trial()["outcome"], "wrong-screen")
+            steps[2]["again"] = {"target": "cross", "from": "moved"}
+            with self.assertRaises(games.playbook.PlaybookError):
+                games.playbook.validate(BOOK)
 
     def test_plugin_that_did_not_load_is_no_result(self):
         self.prepared("fork")

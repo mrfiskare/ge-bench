@@ -3,9 +3,9 @@
 `bench.py` can launch a PSP game on the Vita, play to a fixed scene, measure it with stock Adrenaline and with
 NativeRes, and get the Vita back after a crash. Nobody has to watch.
 
-> **Status:** stock Adrenaline works unattended on a real Vita, from launch to measurement, with save states; see the
-> [first session](commercial-game-benchmarks.md#unattended-stock-session--2026-12-22). NativeRes and the restarts after
-> a freeze have only been tested against a simulated Vita.
+> **Status:** works unattended on a real Vita with stock Adrenaline, save states included, and with NativeRes builds
+> that have the recorder; see the [first session](commercial-game-benchmarks.md#unattended-stock-session--2026-12-22).
+> The restarts after a freeze have only been tested against a simulated Vita.
 
 ## How a trial works
 
@@ -14,6 +14,9 @@ NativeRes, and get the Vita back after a crash. Nobody has to watch.
 3. Before every button that matters it takes a picture of the screen and compares it with one it was shown earlier.
    An unknown screen gets no input; the trial ends there and keeps the picture.
 4. During one 10-second button press it measures. Nothing is sent to the Vita meanwhile.
+
+A button press can get lost. A checkpoint with `"again": {"target": "down", "from": "main-menu"}` presses the button once
+more if the screen of that earlier checkpoint is still there after six seconds. Only use it where a second press is safe.
 5. It closes Adrenaline and checks that it is really gone.
 
 The eyes are `gebench_guard.suprx`, a small plugin from `device/guard` that loads next to Adrenaline. It works the

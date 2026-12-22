@@ -36,6 +36,7 @@ WRITE_ROOTS = [TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *OWN_FILES
 
 # The guard and the recorder both measure this window, counted from when they accept the request.
 WARMUP, SAMPLE, HOLD = 4, 5, 10
+PRESS_AGAIN = 6  # seconds an unchanged menu is watched before its button is pressed once more
 UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
 MAX_FREEZES = 2
@@ -473,6 +474,7 @@ class Watcher:
     def __init__(self, console, references, game, directory):
         self.console, self.references, self.game, self.directory = console, references, game, Path(directory)
         self.before = None
+        self.waiting = {}  # checkpoint: since when, or None once its button was pressed again
 
     def name(self, name):
         return name.replace("GAME/", f"{self.game}/")
@@ -510,7 +512,15 @@ class Watcher:
             return {"result": "fail", "evidence": "the picture is the same as before the button was held"}
         name = f"{self.game}/{step['checkpoint']}"
         self.need(name)
-        return {"result": "pass", "evidence": f"looks like {name}"} if self.looks(name) else None
+        pressed = "again" in step and self.waiting.setdefault(name, self.console.clock()) is None
+        if self.looks(name):
+            return {"result": "pass", "evidence": f"looks like {name}" + (", after a second press" if pressed else "")}
+        # A press can get lost. Only where the playbook allows it, and only while the old screen is still there.
+        if "again" in step and not pressed and self.console.clock() - self.waiting[name] >= PRESS_AGAIN \
+                and self.looks(f"{self.game}/{step['again']['from']}"):
+            self.waiting[name] = None
+            self.console.call("timed-input", 100, step["again"]["target"])
+        return None
 
 
 class Teacher(Watcher):

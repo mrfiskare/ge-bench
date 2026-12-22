@@ -4,7 +4,7 @@
     {"checkpoint": "main-menu", "not_before_ms": 30000, "expect": "Main menu; current selection is exactly one Down above Load Game (no save or settings dialog)."},
     {"ms": 1000, "window": "main-menu-rendering"},
     {"ms": 100, "target": "down"},
-    {"checkpoint": "load-game-selected", "not_before_ms": 34000, "expect": "Load Game is highlighted."},
+    {"checkpoint": "load-game-selected", "not_before_ms": 34000, "again": {"target": "down", "from": "main-menu"}, "expect": "Load Game is highlighted."},
     {"ms": 100, "target": "cross"},
     {"checkpoint": "intended-save-selected", "not_before_ms": 38000, "expect": "This is the load screen, not a save screen; the agreed existing slot, difficulty and starting location are selected."},
     {"ms": 100, "target": "cross"},

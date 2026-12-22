@@ -31,7 +31,7 @@ def validate(book):
         if not isinstance(step, dict):
             raise PlaybookError("invalid playbook step")
         if "checkpoint" in step:
-            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms", "judge"} or not step.get("expect"):
+            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms", "judge", "again"} or not step.get("expect"):
                 raise PlaybookError("checkpoint requires an expectation")
             delay, timeout = step.get("not_before_ms", 0), step.get("timeout_ms", 30000)
             after = step.get("after_action_ms", 0)
@@ -40,6 +40,10 @@ def validate(book):
                     or type(timeout) is not int or not 1 <= timeout <= 600000
                     or step.get("judge") not in (None, "moved")):
                 raise PlaybookError("invalid checkpoint timing or expectation")
+            again = step.get("again")
+            if again is not None and (not isinstance(again, dict) or set(again) != {"target", "from"}
+                                      or again["target"] not in BUTTONS or again["from"] not in labels):
+                raise PlaybookError("again needs a button and an earlier checkpoint")
             label = step["checkpoint"]
         else:
             if set(step) - {"ms", "target", "axes", "window"} or type(step.get("ms")) is not int:
