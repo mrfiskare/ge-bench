@@ -1,0 +1,17 @@
+{
+  "game": "Medal of Honor: Heroes",
+  "steps": [
+    {"checkpoint": "main-menu", "not_before_ms": 28000, "expect": "Main menu of Heroes (not Heroes 2); the selection is exactly one Left of Skirmish."},
+    {"ms": 100, "target": "left"},
+    {"checkpoint": "skirmish-selected", "not_before_ms": 30000, "again": {"target": "left", "from": "main-menu"}, "expect": "Skirmish is highlighted."},
+    {"ms": 100, "target": "cross"},
+    {"checkpoint": "continue-selected", "not_before_ms": 32000, "expect": "Continue is highlighted, with no save or overwrite prompt."},
+    {"ms": 100, "target": "cross"},
+    {"checkpoint": "start-game-selected", "not_before_ms": 34000, "expect": "Start Game is highlighted with the agreed match settings, with no save or overwrite prompt."},
+    {"ms": 100, "target": "cross"},
+    {"checkpoint": "battle-started", "not_before_ms": 45000, "expect": "In the battle: the HUD is shown and the soldier is controllable. The starting place and the enemies can differ between runs."},
+    {"ms": 2000, "window": "stationary-battle"},
+    {"ms": 10000, "target": "left-stick", "axes": [128, 0], "window": "running"},
+    {"checkpoint": "movement-observed", "judge": "moved", "expect": "The soldier ran forward and stopped on release; note the route, whether the soldier died, HUD, defects and divergence."}
+  ]
+}

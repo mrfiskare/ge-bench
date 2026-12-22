@@ -19,6 +19,10 @@ NativeRes, and get the Vita back after a crash. Nobody has to watch.
 A button press can get lost. A checkpoint with `"again": {"target": "down", "from": "main-menu"}` presses the button once
 more if the screen of that earlier checkpoint is still there after six seconds. Only use it where a second press is safe.
 
+The playbooks for God of War and Need for Speed have run on a Vita. Those for Daxter and Medal of Honor: Heroes follow
+timed routes from their owner and have not run yet. Medal of Honor's stick is held for ten seconds, not five, because the
+measurement needs it. A battle can start differently each time, so learn its start by a fixed part of the HUD (`region`).
+
 The eyes are `gebench_guard.suprx`, a small plugin from `device/guard` that loads next to Adrenaline. It works the
 same with and without NativeRes and hooks nothing.
 
