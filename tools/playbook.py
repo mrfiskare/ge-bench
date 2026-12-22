@@ -31,7 +31,7 @@ def validate(book):
         if not isinstance(step, dict):
             raise PlaybookError("invalid playbook step")
         if "checkpoint" in step:
-            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms", "judge", "again"} or not step.get("expect"):
+            if set(step) - {"checkpoint", "expect", "not_before_ms", "after_action_ms", "timeout_ms", "judge", "again", "letters", "anyway"} or not step.get("expect"):
                 raise PlaybookError("checkpoint requires an expectation")
             delay, timeout = step.get("not_before_ms", 0), step.get("timeout_ms", 30000)
             after = step.get("after_action_ms", 0)
@@ -44,6 +44,13 @@ def validate(book):
             if again is not None and (not isinstance(again, dict) or set(again) != {"target", "from"}
                                       or again["target"] not in BUTTONS or again["from"] not in labels):
                 raise PlaybookError("again needs a button and an earlier checkpoint")
+            if step.get("anyway", True) is not True:
+                raise PlaybookError("anyway is true, or left out")
+            regions = step.get("letters", [[0, 0, 1, 1]])
+            if (not isinstance(regions, list) or not 1 <= len(regions) <= 4
+                    or any(not isinstance(r, list) or len(r) != 4 or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in r)
+                           or not r[2] or not r[3] or r[0] + r[2] > 1 or r[1] + r[3] > 1 for r in regions)):
+                raise PlaybookError("letters needs one to four regions [left, top, width, height] in fractions of the screen")
             label = step["checkpoint"]
         else:
             if set(step) - {"ms", "target", "axes", "window"} or type(step.get("ms")) is not int:

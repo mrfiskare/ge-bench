@@ -19,6 +19,16 @@ NativeRes, and get the Vita back after a crash. Nobody has to watch.
 A button press can get lost. A checkpoint with `"again": {"target": "down", "from": "main-menu"}` presses the button once
 more if the screen of that earlier checkpoint is still there after six seconds. Only use it where a second press is safe.
 
+A menu whose selected line is white can have `"letters": [[left, top, width, height]]` in its checkpoint, in fractions of
+the screen. Then only the near-white letters in that region decide, so an animated background or the sharper native text
+does not matter, and pictures learned with stock Adrenaline stay valid. With several regions each has to match, for
+example the heading and the selected entry. 75% of the letters' points have to be the same. In the pictures stored so
+far, the right screens had 83% or more, natively drawn ones included, and others at most 51%.
+
+The playbooks for God of War and Need for Speed have run on a Vita. Those for Daxter and Medal of Honor: Heroes follow
+timed routes from their owner and have not run yet. Medal of Honor's stick is held for ten seconds, not five, because the
+measurement needs it. A battle can start differently each time, so learn its start by a fixed part of the HUD (`region`).
+
 The eyes are `gebench_guard.suprx`, a small plugin from `device/guard` that loads next to Adrenaline. It works the
 same with and without NativeRes and hooks nothing.
 
@@ -54,6 +64,14 @@ Build once with `python tools/bench.py build`. Then write `local/games.json`, wh
 - A game can have `"launch": "helper"` with a `path` such as `ms0:/PSP/GAME/NAME/EBOOT.PBP` to use ge-vita-companion's
   `psp-launch` instead of the XMB. That failed for both games
   [in December 2026](commercial-game-benchmarks.md), so the XMB is the default.
+- `"look_s": 150` in a game is for judging a new build. The test keeps a full picture at every checkpoint, and after the
+  measured button press it stays in the scene for that many seconds with a picture about every 15 seconds, without more
+  input. Checkpoints wait at least five minutes, for builds that draw one frame a second. An invalid measurement is
+  reported only after the look. Make sure that standing still there is safe.
+  An unknown screen gets no input here either, but the test stays there for the same time and keeps pictures and the log.
+  A checkpoint with `"anyway": true` is passed after 90 seconds without being recognized, and the outcome is then
+  `unrecognized`. Only use it where the next input can do no harm on any screen that may be showing, such as Circle or the
+  stick, never before a button that confirms.
 - `route` replaces the way through the XMB; `XMB_ROUTE` in `tools/games.py` shows the format.
 
 Then show the test each screen once:
@@ -100,6 +118,7 @@ judge whether a native picture is also right. All of it stays in `local/`.
 | `passed` | The whole route, and a valid measurement |
 | `launch-error` | Adrenaline did not start, or the guard in it did not |
 | `not-measured` | The game reached the scene, but the numbers are missing or not valid; `error` says why |
+| `unrecognized` | With `look_s`: went on past a screen it did not know; `unrecognized` in `result.json` names it |
 | `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
 | `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
 | `console-frozen` | The Vita itself stopped answering |

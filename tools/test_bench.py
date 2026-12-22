@@ -81,7 +81,8 @@ class Gameplay(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_playbooks_have_one_ten_second_primary_input(self):
-        for name, window in (("chains-of-olympus", "moving-gameplay"), ("underground-rivals", "driving")):
+        for name, window in (("chains-of-olympus", "moving-gameplay"), ("underground-rivals", "driving"),
+                             ("daxter", "moving-gameplay"), ("medal-of-honor-heroes", "running")):
             source = bench.ROOT / "playbooks" / f"{name}.json"
             steps = playbook.validate(json.loads(source.read_text(encoding="utf-8")))["steps"]
             self.assertEqual([(s["window"], s["ms"]) for s in steps if s.get("ms") == 10000 and "target" in s],

@@ -386,6 +386,97 @@ class Trials(Case):
         self.assertRegex(self.trial()["error"], "checkpoint rejected: moved")
 
 
+    def look(self, profile="fork", **options):
+        self.folder = self.root / f"look-{len(list(self.root.glob('look-*')))}"
+        begun = self.vita.now
+        result = games.trial(self.console, games.Watcher(self.console, self.references, "game", self.folder), BOOK,
+                             {"look_s": 90}, self.profiles[profile], self.folder, **options)
+        return result, self.vita.now - begun, sorted(p.stem for p in self.folder.glob("*.png"))
+
+    def test_a_look_keeps_full_pictures_and_still_measures(self):
+        self.prepared("fork")
+        result, seconds, pictures = self.look()
+        self.assertEqual((result["outcome"], result["closed"]), ("passed", "closed"), result)
+        self.assertIn("recorder", result["measured"])
+        self.assertGreater(seconds, 90)
+        self.assertLessEqual({"at-menu", "at-playing", "at-moved", "scene-01", "scene-04", "screen"}, set(pictures))
+        self.assertNotIn("at-menu", [p.stem for p in self.root.glob("trial-*/*.png")])
+
+    def test_an_invalid_measurement_is_reported_after_the_look(self):
+        self.prepared("fork")
+        for fault, expected in ((("recorder_error", True), "lost events"), (("input_delay", 7), "too late")):
+            with self.subTest(expected), patch.object(self.vita, *fault):
+                result, seconds, pictures = self.look()
+                self.assertEqual((result["outcome"], result["closed"]), ("not-measured", "closed"))
+                self.assertRegex(result["error"], expected)
+                self.assertGreater(seconds, 90)
+                self.assertLessEqual({"scene-04", "failure"}, set(pictures))
+
+    def test_a_crash_or_freeze_during_the_look_is_not_a_pass(self):
+        self.prepared()
+        self.vita.faults = {"driven": "crash"}
+        self.assertEqual(self.look("stock")[0]["outcome"], "adrenaline-stopped")
+        self.vita.faults = {"driven": "freeze"}
+        with self.assertRaises(games.NeedsPerson):
+            self.look("stock")
+
+    def test_a_picture_that_does_not_come_does_not_end_the_look(self):
+        self.prepared()
+        real = self.console.picture
+        self.console.picture = lambda size="small": real(size) if size == "small" or self.vita.screen != "menu" else \
+            (_ for _ in ()).throw(games.GameError("no picture", 3))
+        result, _, pictures = self.look("stock")
+        self.assertEqual(result["outcome"], "passed", result)
+        self.assertIn("at-menu", pictures, "the small picture takes its place")
+        timeline = (self.folder / "timeline.jsonl").read_text()
+        self.assertEqual(timeline.count('"no-picture"'), 1, "a full picture is not tried again and again")
+
+    def unknown(self, name):
+        real = games.Watcher.looks
+        return patch.object(games.Watcher, "looks", lambda watcher, screen: screen != name and real(watcher, screen))
+
+    def test_a_look_at_an_unknown_screen_gives_no_input(self):
+        self.prepared("fork")
+        with self.unknown("game/playing"):
+            result, seconds, pictures = self.look()
+        self.assertEqual((result["outcome"], result["reached"], result["closed"]), ("wrong-screen", "menu", "closed"), result)
+        self.assertLessEqual({"scene-01", "scene-04", "burst-01-5", "failure"}, set(pictures))
+        self.assertNotIn('"ms": 10000', (self.folder / "timeline.jsonl").read_text())
+        self.assertTrue((self.folder / "nativeres-log.txt").is_file())
+
+    def test_only_a_look_goes_on_past_an_unknown_screen_and_only_where_allowed(self):
+        self.prepared("fork")
+        steps = [dict(step) for step in BOOK["steps"]]
+        steps[2]["anyway"] = True
+        with patch.dict(BOOK, steps=steps), self.unknown("game/playing"):
+            result, _, _ = self.look()
+            self.assertEqual((result["outcome"], result["unrecognized"]), ("unrecognized", ["playing"]), result)
+            self.assertIn("recorder", result["measured"])
+            self.assertEqual(self.trial("fork")["outcome"], "wrong-screen")
+        steps[2]["anyway"] = 1
+        with self.assertRaises(games.playbook.PlaybookError):
+            games.playbook.validate({**BOOK, "steps": steps})
+
+    def test_a_slow_answer_of_the_recorder_or_a_slow_picture_is_awaited(self):
+        self.prepared()
+        self.console.running = True
+        self.vita.launch()
+        for size, seconds, comes in (("full", 45, True), ("small", 45, False)):
+            path = f"{games.GUARD_DIR}/picture"
+            token = "0123456789abcdef"
+            head = f"gg1\t{token}\t{SIZE[0]}\t{SIZE[1]}\t".encode().ljust(63) + b"\n" + image("menu")
+            self.vita.files.pop(path, None)
+            self.vita.later(seconds, path, head)
+            with self.subTest(size), patch.object(self.console, "ask", lambda _: token):
+                if comes:
+                    self.assertEqual(self.console.picture(size)[2], image("menu"))
+                else:
+                    self.assertRaises(games.GameError, self.console.picture, size)
+        path = f"{games.NATIVERES}/bench.tsv"
+        self.vita.later(45, path, b"armed")
+        games.Measurement(self.console, True).ready(path, "armed")
+
+
 class Freezes(Case):
     def test_without_consent_a_freeze_waits_for_a_person(self):
         self.prepared()
@@ -608,6 +699,63 @@ class Pictures(Case):
         self.assertTrue(self.references.matches("game/second", other))
         self.assertFalse(self.references.matches("game/second", one))
 
+    @staticmethod
+    def menu(selected, behind, thin=False):
+        """A made-up menu of three words. The selected one is white, the others grey, over a busy background."""
+        width, height = 240, 136
+        rgb = bytearray((x * 7 + y * 3) % 90 + behind for y in range(height) for x in range(width) for _ in range(3))
+        for line, columns in enumerate(((0, 1, 2, 5, 6, 9, 12, 13), (0, 3, 4, 5, 8, 10, 11, 14), (1, 2, 4, 7, 8, 9, 13, 15))):
+            for column in columns:
+                for y in range(20 + 12 * line, 28 + 12 * line):
+                    for x in range(20 + 4 * column, 22 + 4 * column):
+                        if not (thin and y == 20 + 12 * line):  # natively drawn letters are a little sharper
+                            rgb[(y * width + x) * 3:(y * width + x) * 3 + 3] = bytes([235 if line == selected else 140] * 3)
+        return width, height, bytes(rgb)
+
+    LINE = [[[18 / 240, (19 + 12 * line) / 136, 70 / 240, 11 / 136]] for line in range(3)]
+
+    def test_white_letters_recognize_a_line_over_any_background(self):
+        for line in range(3):
+            self.references.add(f"menus/line-{line}", self.menu(line, 0), self.menu(line, 0), lines=self.LINE[line])
+        for behind in (0, 40, 70):
+            for thin in (False, True):
+                for line in range(3):
+                    shown = self.menu(line, behind, thin)
+                    found = [i for i in range(3) if self.references.matches(f"menus/line-{i}", shown, self.LINE[i])]
+                    self.assertEqual(found, [line], (behind, thin))
+        self.assertFalse(self.references.matches("menus/line-0", self.menu(0, 70)), "the old check does not know it")
+        flash = (240, 136, b"\xff" * (240 * 136 * 3))
+        black = (240, 136, bytes(240 * 136 * 3))
+        for other in (flash, black, (24, 14, image("menu"))):
+            self.assertFalse(self.references.matches("menus/line-0", other, self.LINE[0]))
+        both = [*self.LINE[0], *self.LINE[1]]
+        self.assertFalse(self.references.matches("menus/line-0", self.menu(0, 0), both), "every region has to match")
+
+    def test_learning_a_line_needs_its_letters(self):
+        self.references.add("menus/one", self.menu(0, 0), self.menu(0, 0), lines=self.LINE[0])
+        with self.assertRaisesRegex(games.GameError, "no white letters"):
+            self.references.add("menus/two", self.menu(0, 0), self.menu(0, 0), lines=self.LINE[1])
+        with self.assertRaisesRegex(games.GameError, "looks like menus/one"):
+            self.references.add("menus/two", self.menu(0, 60), self.menu(0, 60), lines=self.LINE[0])
+        self.references.add("menus/two", self.menu(1, 0), self.menu(1, 0), lines=self.LINE[1])
+
+    def test_the_playbook_says_where_the_letters_are(self):
+        steps = [dict(step) for step in BOOK["steps"]]
+        steps[0]["letters"] = self.LINE[0]
+        self.references.add("game/menu", self.menu(0, 0), self.menu(0, 0))
+        self.prepared()
+        real = self.console.picture
+        self.console.picture = lambda size="small": self.menu(0, 70, True) if self.vita.screen == "menu" else real(size)
+        self.assertEqual(self.trial()["outcome"], "wrong-screen")
+        with patch.dict(BOOK, steps=steps):
+            self.assertEqual(self.trial()["outcome"], "passed")
+        for wrong in ([], [0, 0, 1, 1], [[0, 0, 1]], [[0, 0, 0, 1]], [[0.5, 0, 0.6, 1]], [[0, 0, True, 1]], self.LINE[0] * 5):
+            steps[0]["letters"] = wrong
+            with self.subTest(wrong), self.assertRaises(games.playbook.PlaybookError):
+                games.playbook.validate({**BOOK, "steps": steps})
+        for path in (Path(__file__).resolve().parents[1] / "playbooks").glob("*.json"):
+            games.playbook.validate(json.loads(path.read_text(encoding="utf-8")))
+
     def test_xmb_opens_on_a_screen_it_also_looks_for(self):
         references = games.References(self.root / "new")
         shown = (24, 14, image("game-column"))
@@ -688,6 +836,10 @@ class CommandLine(Case):
             mock = patch.object(bench, target, value)
             mock.start()
             self.addCleanup(mock.stop)
+        # Its own lock: the real one belongs to whoever is measuring on this computer right now.
+        mock = patch.object(bench.tempfile, "gettempdir", lambda: str(self.root))
+        mock.start()
+        self.addCleanup(mock.stop)
         mock = patch.object(games, "Console", lambda *a, **k: real(*a, **k, clock=self.vita.clock, sleep=self.vita.sleep))
         mock.start()
         self.addCleanup(mock.stop)
@@ -764,6 +916,14 @@ class CommandLine(Case):
         self.assertEqual((code, result["missing"]), (4, ["picture of game/playing: run games-learn game"]))
         self.assertEqual(self.vita.commands, [])
         self.assertEqual(self.bench("launch-test", "--runs", "1")[0], 0, "a launch test needs only the first screens")
+
+    def test_a_look_is_a_choice_in_the_config(self):
+        path = self.root / "games.json"
+        for value, code in ((60, 0), ("60", 2), (-1, 2), (601, 2), (True, 2)):
+            path.write_text(json.dumps({"profiles": {"stock": {}}, "games": {"game": {"look_s": value}}}))
+            with self.subTest(value):
+                self.assertEqual(self.bench("games", "--runs", "1")[0], code)
+        self.assertEqual(len(list(self.root.glob("runs/*/01-game-stock/scene-0*.png"))), 4)
 
     def test_a_refused_vita_leaves_no_session(self):
         self.vita.files[games.PSP_SIDE] = b"mine"

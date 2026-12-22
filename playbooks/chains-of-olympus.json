@@ -1,16 +1,16 @@
 {
   "game": "God of War: Chains of Olympus",
   "steps": [
-    {"checkpoint": "main-menu", "not_before_ms": 30000, "expect": "Main menu; current selection is exactly one Down above Load Game (no save or settings dialog)."},
+    {"checkpoint": "main-menu", "letters": [[0.19, 0.39, 0.25, 0.09]], "not_before_ms": 30000, "expect": "Main menu; current selection is exactly one Down above Load Game (no save or settings dialog)."},
     {"ms": 1000, "window": "main-menu-rendering"},
     {"ms": 100, "target": "down"},
-    {"checkpoint": "load-game-selected", "not_before_ms": 34000, "again": {"target": "down", "from": "main-menu"}, "expect": "Load Game is highlighted."},
+    {"checkpoint": "load-game-selected", "letters": [[0.19, 0.48, 0.25, 0.09]], "not_before_ms": 34000, "again": {"target": "down", "from": "main-menu"}, "expect": "Load Game is highlighted."},
     {"ms": 100, "target": "cross"},
-    {"checkpoint": "intended-save-selected", "not_before_ms": 38000, "expect": "This is the load screen, not a save screen; the agreed existing slot, difficulty and starting location are selected."},
+    {"checkpoint": "intended-save-selected", "letters": [[0.05, 0, 0.12, 0.08], [0.36, 0.51, 0.4, 0.06]], "not_before_ms": 38000, "expect": "This is the load screen, not a save screen; the agreed existing slot, difficulty and starting location are selected."},
     {"ms": 100, "target": "cross"},
-    {"checkpoint": "load-completed", "not_before_ms": 40000, "expect": "Load Completed is shown and Circle dismisses it."},
+    {"checkpoint": "load-completed", "letters": [[0.4, 0.4, 0.58, 0.15]], "anyway": true, "not_before_ms": 40000, "expect": "Load Completed is shown and Circle dismisses it."},
     {"ms": 100, "target": "circle"},
-    {"checkpoint": "gameplay-started", "not_before_ms": 50000, "expect": "Character controllable at the agreed starting location with HUD and no modal. The ten-second down route is safe and will not save or change settings."},
+    {"checkpoint": "gameplay-started", "not_before_ms": 50000, "again": {"target": "circle", "from": "load-completed"}, "anyway": true, "expect": "Character controllable at the agreed starting location with HUD and no modal. The ten-second down route is safe and will not save or change settings."},
     {"ms": 5000, "window": "stationary-gameplay"},
     {"ms": 10000, "target": "left-stick", "axes": [128, 255], "window": "moving-gameplay"},
     {"checkpoint": "movement-observed", "judge": "moved", "expect": "The character responded to the stick and stopped on release; note route, HUD, defects and divergence. No game data was intentionally changed."}
