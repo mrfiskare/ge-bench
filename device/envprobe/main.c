@@ -65,6 +65,7 @@ int main(void) {
         // Directories a recording leaves behind. Only empty ones can be removed this way.
         sceIoRmdir("ux0:pspemu/PSP/GAME/GEBENCH");
         sceIoRmdir("ux0:data/nativeres");
+        sceIoRmdir("ux0:data/ge-bench-guard");
     }
     sceIoMkdir(DIR, 0777);
     int n = snprintf(text, sizeof(text),

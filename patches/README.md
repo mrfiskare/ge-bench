@@ -50,6 +50,12 @@ old output before the next trial to avoid mistaking it for a fresh recording.
 The startup normally creates the containing NativeRes directory. Export failure
 is reported through the existing user/render log; no end marker means invalid data.
 
+**Asking for a recording.** A file `ux0:data/nativeres/bench.arm` with `TOKEN WARMUP SAMPLE` and a newline (16
+hexadecimal digits, and two times in milliseconds with five digits each) starts a new recording at the next
+wakeup of the log writer, once or twice a second. It discards what the recorder collected by itself. Until the
+recording is there, `bench.tsv` holds `armed`, a tab and the token. A requested recording always finishes before the
+next request is read, and each token is obeyed once. `bench.py games` uses this to measure one scene of a game.
+
 Three SPSC rings (256 KiB game, 512 KiB capture stages, 256 KiB display) reuse
 NativeRes `LogRing`, not its racy render
 text ring. The display thread publishes a bounded 16-slot FIFO of buffer identities
@@ -77,7 +83,7 @@ with simulated syscalls (not Vita ABI verification):
 cargo run -- patch-test "$NATIVERES_ROOT" all
 ```
 
-Twelve process-isolated scenarios exercise warmup exclusion, PSP wrap, native/repeat/
+Thirteen process-isolated scenarios exercise recordings on request, warmup exclusion, PSP wrap, native/repeat/
 fallback classification, local latency, partial writes, ring overflow, clock reset,
 buffer mismatch, FIFO full, failed/late/reordered/missing callbacks, file-open/write
 failure and 1,800 sampled frames with all stages. Successful output passes the

@@ -10,15 +10,33 @@ mod sys {
     pub static FAIL_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub static FAIL_WRITE: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+    /// What is in bench.arm; None: no such file.
+    pub static ARM: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    pub const SCE_O_RDONLY: i32 = 0;
     pub const SCE_O_WRONLY: i32 = 1;
     pub const SCE_O_CREAT: i32 = 2;
     pub const SCE_O_TRUNC: i32 = 4;
     #[allow(non_snake_case)]
-    pub unsafe fn sceIoOpen(_: *const u8, _: i32, _: i32) -> i32 {
+    pub unsafe fn sceIoOpen(path: *const u8, flags: i32, _: i32) -> i32 {
+        let path = std::ffi::CStr::from_ptr(path.cast()).to_str().unwrap();
+        if path.ends_with("bench.arm") {
+            assert_eq!(flags, SCE_O_RDONLY);
+            return if ARM.lock().unwrap().is_some() { 2 } else { -1 };
+        }
         if FAIL_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
             return -1;
         }
+        OUTPUT.lock().unwrap().clear();
         1
+    }
+    #[allow(non_snake_case)]
+    pub unsafe fn sceIoRead(fd: i32, bytes: *mut c_void, n: u32) -> i32 {
+        assert_eq!(fd, 2);
+        let arm = ARM.lock().unwrap();
+        let from = arm.as_ref().unwrap();
+        let n = from.len().min(n as usize);
+        std::ptr::copy_nonoverlapping(from.as_ptr(), bytes as *mut u8, n);
+        n as i32
     }
     #[allow(non_snake_case)]
     pub unsafe fn sceIoWrite(_: i32, bytes: *const c_void, n: u32) -> i32 {
@@ -75,6 +93,7 @@ fn main() {
             "missing-callback",
             "open-failed",
             "write-failed",
+            "armed",
         ] {
             assert!(std::process::Command::new(std::env::current_exe().unwrap())
                 .arg(scenario)
@@ -83,11 +102,16 @@ fn main() {
                 .success());
         }
         println!(
-            "12 patch scenarios passed (actual recorder -> importer -> report; simulated syscalls)"
+            "13 patch scenarios passed (actual recorder -> importer -> report; simulated syscalls)"
         );
         return;
     }
     use bench_measure::*;
+    if scenario == "armed" {
+        armed();
+        println!("PASS patch armed");
+        return;
+    }
     game(100, u32::MAX - 1000, 1);
     // Warmup is excluded; wrapping PSP time remains monotonic after unwrapping.
     queue(10, 1000, 1, true);
@@ -193,4 +217,56 @@ fn main() {
         assert!(analysis::import_live(&mut run, text).is_err());
     }
     println!("PASS patch {scenario}");
+}
+
+/// A PC asks for short recordings during a game that has been running for a while.
+fn armed() {
+    use bench_measure::*;
+    let output = || String::from_utf8(sys::OUTPUT.lock().unwrap().clone()).unwrap();
+    let ask = |text: &str| *sys::ARM.lock().unwrap() = Some(text.as_bytes().to_vec());
+    let frame = |now: u64, id: u32, native: bool| {
+        game(now, now as u32, id);
+        queue(10, now + 1, id, native);
+        presented(10, now + 2);
+    };
+    frame(100, 1, true);
+    failed(); // Trouble before the request must not spoil the recording.
+    frame(35_000_000, 2, true); // Would belong to the recording that starts by itself.
+    for unfinished in [
+        "",
+        "0123456789abcdef 01000",
+        "0123456789abcdef 01000 0x000\n",
+    ] {
+        ask(unfinished);
+        save(36_000_000);
+        assert_eq!(output(), "", "an unfinished request is not obeyed");
+    }
+    ask("0123456789abcdef 01000 02000\n");
+    save(40_000_000);
+    assert_eq!(output(), "armed\t0123456789abcdef\n");
+    frame(40_900_000, 3, true); // warm-up
+    frame(41_000_000, 4, true);
+    frame(42_000_000, 5, false);
+    // Another request cannot cut a requested recording short.
+    ask("0123456789abcdf0 01000 02000\n");
+    save(42_500_000);
+    assert_eq!(output(), "armed\t0123456789abcdef\n");
+    frame(43_000_000, 6, true); // after the window
+    save(44_000_000);
+    let first = output();
+    assert_eq!(first.matches("gb1\tgame\t").count(), 2);
+    assert_eq!(first.matches("gb1\tnative\t").count(), 1);
+    assert_eq!(first.matches("gb1\tfallback\t").count(), 1);
+    assert!(first.ends_with("gb1\tend\t0\t0\n"));
+    save(45_000_000);
+    assert_eq!(output(), "armed\t0123456789abcdf0\n");
+    frame(46_500_000, 7, true);
+    failed();
+    save(49_000_000);
+    assert!(output().ends_with("gb1\terror\t0\t0\n"));
+    save(50_000_000);
+    assert!(
+        output().ends_with("error\t0\t0\n"),
+        "a request is obeyed once"
+    );
 }
