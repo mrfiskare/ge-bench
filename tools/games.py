@@ -384,7 +384,8 @@ def without_block(text):
 
 
 def without_psp_side(text):
-    return b"".join(line for line in text.splitlines(keepends=True) if b"/nativeres.prx" not in line.lower())
+    return b"".join(line for line in text.splitlines(keepends=True)
+                    if b"/nativeres.prx" not in line.lower() and not line.startswith(b"# NativeRes capture plugin"))
 
 
 class Setup:
@@ -645,9 +646,12 @@ def read_reasons(text):
     frames, accepted, rejected, reasons = found[-1]
     result = {"frames": int(frames), "accepted": int(accepted), "rejected": int(rejected), "reasons": {
         name.strip(): int(count) for name, count in re.findall(r"([^,]+?) (\d+)(?:,|$)", reasons.strip())}}
-    drawn = re.findall(r"ge-gxm renderer drawn=(\d+) failed=(\d+)", text)
+    drawn = re.findall(r"ge-gxm renderer (?:asked=(\d+) )?drawn=(\d+) failed=(\d+)", text)
     if drawn:
-        result.update(drawn=int(drawn[-1][0]), draw_failures=int(drawn[-1][1]))
+        asked, shown, failed = drawn[-1]
+        result.update(drawn=int(shown), draw_failures=int(failed))
+        if asked:  # how often Adrenaline's display loop wanted a picture; 0: it draws nothing itself
+            result["asked"] = int(asked)
     return result
 
 
@@ -984,6 +988,10 @@ def summarize(results, baseline="stock"):
                     reasons[reason] = reasons.get(reason, 0) + count
             if reasons:
                 entry["rejected_because"] = dict(sorted(reasons.items(), key=lambda item: -item[1]))
+            logged = [run["capture"] for run in runs if "drawn" in run.get("capture", {})]
+            if logged and not any(c["drawn"] for c in logged):
+                entry["never_drew"] = ("Adrenaline's display loop never asked it for a picture"
+                                       if all(c.get("asked") == 0 for c in logged) else "its log counts no drawn frame")
             summary.setdefault(game, {})[profile] = entry
         base = summary[game].get(baseline, {}).get("changes_per_s")
         for profile, entry in summary[game].items():
@@ -1010,6 +1018,8 @@ def markdown(summary):
             lines += ["", f"{states} of {sum(e['runs'] for e in profiles.values())} runs started from a save state that "
                       "an earlier run of the same setup made; the others went through the menus."]
         for profile, e in profiles.items():
+            if "never_drew" in e:
+                lines += ["", f"**{profile} never drew a native frame:** {e['never_drew']}."]
             if "rejected_because" in e:
                 lines += ["", f"Frames that {profile} did not take, all runs, from launch: "
                           + ", ".join(f"{reason} {count}" for reason, count in e["rejected_because"].items()) + "."]

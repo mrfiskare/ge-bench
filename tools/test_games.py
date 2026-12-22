@@ -120,10 +120,11 @@ class Vita:
         if self.plugin() and self.plugin_loads:
             self.files[f"{games.NATIVERES}/log.txt"] = (
                 b"PSP side running\n1.0 OK: ge-gxm capture frames=1200 accepted=1100 rejected=100: list context 90, no draws 10\n"
-                b"1.0 OK: ge-gxm renderer drawn=700 failed=0 not_shown=0 last_failure: rc=0\n")
+                b"1.0 OK: ge-gxm renderer asked=900 drawn=700 failed=0 not_shown=0 last_failure: rc=0\n")
             self.files[games.PSP_SIDE] = b"psp"
             if b"nativeres.prx" not in self.files.get(games.PLUGIN_LIST, b""):
                 self.files[games.PLUGIN_LIST] = self.files.get(games.PLUGIN_LIST, b"") + \
+                    b"# NativeRes capture plugin, every PSP game (added by nativeres.suprx)\r\n" \
                     b"game, ms0:/seplugins/nativeres.prx, on\r\n"
         self.show("ready")
         if self.app is None:  # an error message instead of Adrenaline
@@ -308,7 +309,12 @@ class Trials(Case):
         self.assertEqual((recorder["game_fps"], recorder["native_fps"], recorder["fallback"]), (30, 28, 10))
         self.assertEqual(recorder["clocks_mhz"], {"cpu": [444, 444]})
         self.assertEqual(result["capture"]["reasons"], {"list context": 90, "no draws": 10})
-        self.assertEqual((result["capture"]["drawn"], result["capture"]["rejected"]), (700, 100))
+        capture = result["capture"]
+        self.assertEqual((capture["asked"], capture["drawn"], capture["rejected"]), (900, 700, 100))
+        older = games.read_reasons("ge-gxm capture frames=9 accepted=9 rejected=0\nge-gxm renderer drawn=0 failed=0")
+        self.assertEqual((older["drawn"], "asked" in older), (0, False))
+        never = games.summarize([{"game": "g", "profile": "fork", "outcome": games.PASSED, "capture": older}])
+        self.assertIn("**fork never drew a native frame:**", games.markdown(never))
 
     def test_launch_test_stops_at_the_first_screen(self):
         self.prepared()
