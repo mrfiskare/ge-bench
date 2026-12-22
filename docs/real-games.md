@@ -20,8 +20,9 @@ same with and without NativeRes and hooks nothing.
 
 **Save states.** The first run of a game in a setup goes through the menus and has Adrenaline save a state just before
 the measured scene. The next runs load it from the XMB. A state contains the PSP half of NativeRes, so every setup
-gets its own, and none is kept after the session. Only free slots from 90 to 99 are used. If a load fails, that run
-is reported as failed and the next one takes the menus. `"savestates": false` turns this off.
+gets its own. Working states stay on the Vita, so later sessions skip the menus as well; a new plugin build or a changed
+playbook replaces them. Only free slots from 90 to 99 are used. If a load fails, that run is reported as failed, the
+state is deleted and the next run takes the menus. `games-restore --savestates` deletes the kept ones. `"savestates": false` turns this off.
 
 ## Prepare
 
@@ -107,5 +108,5 @@ If the whole system hangs, nothing but the power button helps: the command exits
 button, start the Vita again and repeat the command. It continues after the failed trial.
 
 During a session the Vita holds a marked block in `ur0:tai/config.txt`, the guard, the plugin being tested and up to
-ten save states. All of it is removed at the end, and only that: lines that others add meanwhile stay.
+ten save states. All of it is removed at the end except working save states, and only that: lines that others add meanwhile stay.
 `games-restore` does the same after a session you do not want to continue. Game files and saved games are not touched.

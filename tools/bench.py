@@ -50,6 +50,7 @@ PLUGIN = ROOT / "target/native-builds/on-adrenaline-native-res.suprx"
 NATIVERES = "5c03e693327a610ec3e5d043643c4cb1ef32e53b"
 COMPANION = Path(os.environ.get("GE_VITA_COMPANION") or ROOT.parent / "ge-vita-companion").resolve()
 GAMES_STATE, GAMES_CONFIG = LOCAL / "games-session.json", LOCAL / "games.json"
+GAMES_KEPT = LOCAL / "games-savestates.json"
 GXM = Path(os.environ.get("GE_GXM") or ROOT.parent / "ge-gxm").resolve()
 SESSION = LOCAL / "live-session.json"
 NOT_RUN, BUSY = 4, 5
@@ -1049,6 +1050,30 @@ def games_setup(console, state):
     return games.Setup(console, DEVICE / "gebench_guard.suprx", lambda: vita_env(reload=True), save)
 
 
+def kept_states():
+    return json.loads(GAMES_KEPT.read_text(encoding="utf-8")) if GAMES_KEPT.is_file() else {}
+
+
+def made_with(identity):
+    """A save state is only valid for the plugin build and the playbook that it was made with."""
+    return {f"{game}/{profile}": [identity["packages"].get(profile), identity["playbooks"][game]]
+            for game in identity["games"] for profile in identity["profiles"]}
+
+
+def keep_states(state):
+    """Leave the working save states on the Vita for later sessions; the others are deleted with the rest."""
+    kept, valid = kept_states(), made_with(state["identity"])
+    for key in valid:
+        kept.pop(key, None)
+    for key, slot in state["savestates"].items():
+        if slot != "failed":
+            kept[key] = {"slot": slot, "made_with": valid[key]}
+    staying = {entry["slot"] for entry in kept.values()}
+    state["deployment"]["slots"] = [slot for slot in state["deployment"]["slots"] if slot not in staying]
+    save_games(state)  # before the note below: a state is never forgotten, at worst deleted
+    GAMES_KEPT.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+
+
 def save_games(state):
     temporary = GAMES_STATE.with_suffix(".tmp")
     temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -1143,9 +1168,16 @@ def games_command(args):
     try:
         if state["deployment"] is None:
             setup.begin(LOCAL / "vita-backup" / state["run"])
+            if identity["savestates"] and args.command == "games":
+                use_kept, outdated = games.split_states(kept_states(), made_with(identity), console.names(games.STATES))
+                state["savestates"] = use_kept
+                # Ours either way: one that fails to load is deleted at the end as well.
+                state["deployment"]["slots"] = [*use_kept.values(), *outdated]
+                save_games(state)
         else:
             console.close()
         results = games.session(state, lambda: save_games(state), run_one, use)
+        keep_states(state)
         setup.end(state["deployment"])
     except games.NeedsPerson as error:
         raise Failure(str(error), NOT_RUN, run=state["run"], done=len(state["results"]), planned=len(state["plan"]),
@@ -1173,14 +1205,24 @@ def playbook_of(name):
     return playbook.validate(json.loads(game_books()[name].read_bytes()))
 
 
-def games_restore(_args):
+def games_restore(args):
     """Take everything of an unfinished session off the Vita, and forget the session."""
     import games
+    if args.savestates and GAMES_KEPT.is_file():
+        vita("status")
+        console, _ = games_tools(games_config())
+        try:
+            console.delete(*(f"{games.STATES}/STATE{entry['slot']}.BIN" for entry in kept_states().values()))
+        except games.GameError as error:
+            raise Failure(str(error), error.code) from error
+        GAMES_KEPT.unlink()
     if not GAMES_STATE.is_file():
-        return {"restored": False, "detail": "nothing to restore"}
+        return {"restored": False, "detail": "no unfinished session"}
     state = json.loads(GAMES_STATE.read_text(encoding="utf-8"))
     vita("status")
     if state["deployment"]:
+        kept = {entry["slot"] for entry in kept_states().values()}
+        state["deployment"]["slots"] = [slot for slot in state["deployment"]["slots"] if slot not in kept]
         console, _ = games_tools(games_config())
         try:
             console.close()
@@ -1374,7 +1416,8 @@ def main():
         else:
             q.add_argument("--game", action="append", help="a game of local/games.json; repeatable; default all")
             q.add_argument("--runs", type=int, default=3 if name == "games" else 5, help="trials of each game and setup")
-    add("games-restore", games_restore, "take an unfinished session of real games off the Vita", True)
+    q = add("games-restore", games_restore, "take an unfinished session of real games off the Vita", True)
+    q.add_argument("--savestates", action="store_true", help="also delete the save states kept for later sessions")
     q = add("compare", compare, "fail if the later run regressed")
     q.add_argument("before")
     q.add_argument("after")

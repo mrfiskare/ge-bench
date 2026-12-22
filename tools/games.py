@@ -738,7 +738,7 @@ def without_start_times(book, patient=False):
 class Shortcut:
     """A save state of one game in one setup, made just before the measured scene.
 
-    It holds the PSP side of the renderer plugin too, so it is never shared between setups or sessions."""
+    It holds the PSP side of the renderer plugin too, so it is never shared between setups or plugin builds."""
 
     def __init__(self, new_slot, note, saved=None):
         self.new_slot, self.note, self.saved = new_slot, note, saved
@@ -747,6 +747,21 @@ class Shortcut:
     def give_up(self):
         self.usable = False
         self.note("failed")
+
+
+def split_states(kept, valid, present):
+    """What to do with save states from earlier sessions: (use, delete). `valid` is what each must have been made with.
+
+    States of games and setups that are not part of this session stay as they are."""
+    use, delete = {}, []
+    for key, state in kept.items():
+        if key not in valid or f"state{state['slot']}.bin" not in present:
+            continue
+        if state["made_with"] == valid[key]:
+            use[key] = state["slot"]
+        else:
+            delete.append(state["slot"])
+    return use, delete
 
 
 def scene_start(book):

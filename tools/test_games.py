@@ -635,7 +635,8 @@ class CommandLine(Case):
         for target, value in (
                 ("LOCAL", self.root), ("RUNS", self.root / "runs"), ("DEVICE", device), ("ROOT", self.root),
                 ("SESSION", self.root / "live-session.json"), ("GAMES_STATE", self.root / "games-session.json"),
-                ("GAMES_CONFIG", self.root / "games.json"), ("vita", vita), ("new_run", new_run),
+                ("GAMES_CONFIG", self.root / "games.json"),
+                ("GAMES_KEPT", self.root / "games-savestates.json"), ("vita", vita), ("new_run", new_run),
                 ("vita_env", lambda reload=False: {"firmware": "3.65"}),
                 ("game_books", lambda: {"game": self.root / "game.json"})):
             mock = patch.object(bench, target, value)
@@ -663,8 +664,31 @@ class CommandLine(Case):
             (self.root / "runs" / result["run"] / "result.json").read_text())["trials"]],
             ["menus", "menus", "savestate", "savestate"])
         self.assertTrue((self.root / result["report"]).is_file())
-        self.assertEqual(self.vita.files, before)
+        states = {p for p in self.vita.files if p.startswith(games.STATES)}
+        self.assertEqual(len(states), 2, "one for each setup stays")
+        self.assertEqual({p: d for p, d in self.vita.files.items() if p not in states}, before)
         self.assertFalse(bench.GAMES_STATE.exists())
+
+    def starts(self, *args):
+        result = self.bench("games", "--runs", "1", *args)[1]
+        saved = json.loads((self.root / "runs" / result["run"] / "result.json").read_text())
+        return {r["profile"]: (r["start"], r["outcome"]) for r in saved["trials"]}
+
+    def test_save_states_are_kept_for_the_build_that_made_them(self):
+        menus, state = ("menus", "passed"), ("savestate", "passed")
+        self.vita.files[f"{games.STATES}/STATE93.BIN"] = b"the owner's own"
+        self.assertEqual(self.starts(), {"stock": menus, "fork": menus})
+        self.assertEqual(self.starts(), {"stock": state, "fork": state})
+        (self.root / "plugin").write_bytes(b"a newer plugin")
+        self.assertEqual(self.starts("--profile", "stock"), {"stock": state})
+        self.assertEqual(self.starts(), {"stock": state, "fork": menus})
+        self.assertEqual(sum(p.startswith(games.STATES) for p in self.vita.files), 3, "the outdated one is gone")
+        self.vita.states_work = False
+        self.assertEqual(self.starts("--profile", "stock"), {"stock": ("savestate", "wrong-screen")})
+        self.vita.states_work = True
+        self.assertEqual(self.starts("--profile", "stock"), {"stock": menus})
+        self.bench("games-restore", "--savestates")
+        self.assertEqual([p for p in self.vita.files if p.startswith(games.STATES)], [f"{games.STATES}/STATE93.BIN"])
 
     def test_freeze_continue_and_restore(self):
         before = dict(self.vita.files)
@@ -678,6 +702,7 @@ class CommandLine(Case):
         code, result = self.bench("games", "--runs", "1")
         self.assertEqual((code, result["summary"]["game"]["stock"]["outcomes"]), (1, {"console-frozen": 1}))
         self.assertEqual(result["summary"]["game"]["fork"]["passed"], 1)
+        self.bench("games-restore", "--savestates")
         self.assertEqual(self.vita.files, before)
         self.vita.faults = {"playing": "freeze"}
         self.bench("games", "--runs", "1")
