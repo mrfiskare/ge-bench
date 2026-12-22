@@ -152,8 +152,10 @@ int main(void) {
         if (observe && frame % 30 == 0) sceKernelPowerTick(0);
         while (sceDisplayGetVcount() - last < (unsigned)rate) sceDisplayWaitVblankStart();
         last = sceDisplayGetVcount();
+        // At once, not NEXTFRAME: the next frame is drawn straight away into the other buffer, which
+        // NEXTFRAME would leave on the screen for one more refresh (tests/scanout).
         sceDisplaySetFrameBuf((void *)(0x44000000 + target), 512, PSP_DISPLAY_PIXEL_FORMAT_8888,
-                              PSP_DISPLAY_SETBUF_NEXTFRAME);
+                              PSP_DISPLAY_SETBUF_IMMEDIATE);
         scePowerTick(0);
         if (observe) {
             if (!first_vblank && last - start >= 31 * 60) {

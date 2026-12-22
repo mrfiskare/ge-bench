@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -331,6 +332,33 @@ class Firmware(unittest.TestCase):
         for bad in (b"", b"SCE\0", bytes(data[:0x90]), bytes(0x98)):
             with self.assertRaises(bench.Failure):
                 bench.firmware_version(bad)
+
+
+@unittest.skipUnless(shutil.which("cc"), "no C compiler")
+class SceneScanout(unittest.TestCase):
+    """The real scene source on a simulated PSP display, with the draw times measured on a Vita."""
+    SCENES = {"fps60": 10690, "fps30": 10690, "fps20": 10690, "mixed": 10690, "heavy": 30154}
+
+    def lcd(self, directory, *flags):
+        tests = Path(__file__).resolve().parents[1] / "tests/scanout"
+        program = Path(directory) / "scanout"
+        subprocess.run(["cc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-int-to-pointer-cast", *flags,
+                        f"-I{tests / 'psp'}", str(tests / "scanout.c"), "-lm", "-o", str(program)], check=True)
+        results = {}
+        for scene, draw_us in self.SCENES.items():
+            run = subprocess.run([program, scene, str(draw_us)], capture_output=True, text=True, timeout=30)
+            results[scene] = dict(word.split("=") for word in run.stdout.split())
+            self.assertEqual(run.returncode, int(results[scene]["incomplete"] != "0"), run.stderr)
+        return results
+
+    def test_no_refresh_shows_a_half_drawn_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixed, late = self.lcd(directory), self.lcd(directory, "-DFORCE_NEXTFRAME")
+        for scene in self.SCENES:
+            with self.subTest(scene):
+                self.assertEqual(fixed[scene]["incomplete"], "0")
+                self.assertNotEqual(late[scene]["incomplete"], "0")  # the model sees the fault
+                self.assertEqual(fixed[scene]["fps"], late[scene]["fps"])
 
 
 if __name__ == "__main__":
