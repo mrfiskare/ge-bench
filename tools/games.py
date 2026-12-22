@@ -39,7 +39,9 @@ WRITE_ROOTS = [*FRAMES, TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *
 
 # The guard and the recorder both measure this window, counted from when they accept the request.
 WARMUP, SAMPLE, HOLD = 4, 5, 10
-ANSWER = 30  # seconds the recorder may take to answer; a heavy game leaves its thread little time
+ANSWER = 60  # seconds the recorder may take to answer; a heavy game leaves its thread little time
+PICTURE = {"small": 12, "full": 60}  # seconds a picture may take; a full one is slow when a build draws one frame a second
+PATIENCE_MS, LOOK_EVERY = 300000, 15  # with "look_s": the least time for a checkpoint, and seconds between its pictures
 PRESS_AGAIN = 6  # seconds an unchanged menu is watched before its button is pressed once more
 UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
@@ -128,6 +130,24 @@ def difference(one, other, region=(0, 0, 1, 1)):
     return different / ((x1 - x0) * (y1 - y0))
 
 
+def letters(picture, region):
+    """The near-white points in a region: the text of a selected menu line, whatever moves behind it."""
+    width, height, rgb = picture
+    return {(x, y) for y in range(int(region[1] * height), int((region[1] + region[3]) * height))
+            for x in range(int(region[0] * width), int((region[0] + region[2]) * width))
+            for point in (rgb[(y * width + x) * 3:][:3],) if min(point) >= 165 and max(point) - min(point) <= 45}
+
+
+def same_letters(one, other, regions, share=0.75):
+    """Whether two pictures have the same white letters in every region.
+
+    The same menu drawn by the PSP and natively shared 83% and more; other screens of the first two games up to 51%."""
+    if one[:2] != other[:2]:
+        return False
+    pairs = [(letters(one, region), letters(other, region)) for region in regions]
+    return all(min(len(a), len(b)) >= 12 and len(a & b) >= share * max(len(a), len(b)) for a, b in pairs)
+
+
 def shrink(picture, size=(240, 136)):
     """The small picture that the guard would have made of this full one: the same points."""
     width, height, rgb = picture
@@ -156,14 +176,17 @@ class References:
             found.append(((*meta["size"], path.with_suffix(".rgb").read_bytes()), meta["region"], meta["tolerance"]))
         return found
 
-    def matches(self, name, picture):
+    def matches(self, name, picture, lines=None):
+        """`lines` are regions with white letters, which then decide instead of the learned region."""
+        if lines:
+            return any(same_letters(picture, saved, lines) for saved, _, _ in self.of(name))
         return any(difference(picture, saved, region) <= tolerance for saved, region, tolerance in self.of(name))
 
     def names(self, group):
         folder = self.root / group
         return [f"{group}/{p.name}" for p in sorted(folder.iterdir()) if p.is_dir()] if folder.is_dir() else []
 
-    def add(self, name, small, full, region=None, tolerance=None, same_as=()):
+    def add(self, name, small, full, region=None, tolerance=None, same_as=(), lines=None):
         """Save a screen, unless the pictures could not tell it from another one of the same game.
 
         `same_as` names screens that really are the same, such as a menu whose first line is already selected."""
@@ -172,11 +195,13 @@ class References:
         if (len(region) != 4 or not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in region)
                 or not region[2] or not region[3] or not 0 <= tolerance <= 0.5):
             raise GameError("a region is [left, top, width, height] in fractions of the screen", 2)
+        if lines and not same_letters(small, small, lines):
+            raise GameError(f"{name} has no white letters where its playbook says; is the right line selected?", 2)
         for other in self.names(name.split("/")[0]):
             for saved, _, _ in self.of(other):
                 # "The XMB is up" may be any of its screens: it opens where it was left.
                 if (other != name and other not in same_as and READY not in (name, other)
-                        and difference(small, saved, region) <= tolerance):
+                        and (same_letters(small, saved, lines) if lines else difference(small, saved, region) <= tolerance)):
                     raise GameError(f"{name} looks like {other} there; choose a region where they differ, "
                                     "or name it in same_as if it is the same screen", 2)
         folder = self.root / name
@@ -288,9 +313,9 @@ class Console:
         self.put(f"{GUARD_DIR}/request", f"{token} {word}\n".encode())
         return token
 
-    def picture(self, size="small", seconds=12):
+    def picture(self, size="small"):
         token = self.ask(size)
-        return self.wait(lambda: parse_picture(self.get(f"{GUARD_DIR}/picture") or b"", token), seconds,
+        return self.wait(lambda: parse_picture(self.get(f"{GUARD_DIR}/picture") or b"", token), PICTURE[size],
                          "a picture of the screen", 0.3)
 
     def savestate(self, word, slot):
@@ -517,14 +542,14 @@ class Watcher:
     def __init__(self, console, references, game, directory):
         self.console, self.references, self.game, self.directory = console, references, game, Path(directory)
         self.before = None
+        self.lines = {}  # screen: where the playbook says that its white letters decide
         self.waiting = {}  # checkpoint: since when, or None once its button was pressed again
 
     def name(self, name):
         return name.replace("GAME/", f"{self.game}/")
 
     def looks(self, name):
-        return self.references.matches(name, self.console.picture()) and \
-            self.references.matches(name, self.console.picture())
+        return all(self.references.matches(name, self.console.picture(), self.lines.get(name)) for _ in range(2))
 
     def see(self, name, seconds):
         self.need(name)
@@ -597,7 +622,7 @@ class Teacher(Watcher):
         if reply["result"] == "pass":
             try:
                 self.references.add(name, small, full, reply.get("region"), reply.get("tolerance"),
-                                    reply.get("same_as") or ())
+                                    reply.get("same_as") or (), self.lines.get(name))
             except GameError as error:
                 self.say(str(error))
                 return {"result": "wait"}
@@ -780,14 +805,15 @@ def until_first_checkpoint(book):
     return {**book, "steps": book["steps"][:1]}
 
 
-def without_start_times(book, patient=False):
+def without_start_times(book, patient=False, least=0):
     """The times in a playbook count from the launch. Here the picture decides, with that much more patience."""
     steps = []
     for step in book["steps"]:
         step = dict(step)
         if "checkpoint" in step:
             start = step.pop("not_before_ms", 0)
-            step["timeout_ms"] = 600000 if patient else min(600000, step.get("timeout_ms", 30000) + start + 30000)
+            step["timeout_ms"] = 600000 if patient else \
+                min(600000, max(least, step.get("timeout_ms", 30000) + start + 30000))
         steps.append(step)
     return {**book, "steps": steps}
 
@@ -858,8 +884,10 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
 
     recorder = bool(profile.get("plugin") and profile.get("recorder"))
     measurement = None if launch_only else Measurement(console, recorder)
+    watcher.lines = {f"{watcher.game}/{s['checkpoint']}": s["letters"] for s in book["steps"] if "letters" in s}
+    look = 0 if launch_only else game.get("look_s", 0)
     book = without_start_times(until_first_checkpoint(book) if launch_only else book,
-                               isinstance(watcher, Teacher))
+                               isinstance(watcher, Teacher), PATIENCE_MS if look else 0)
     hold = None if launch_only else measured_step(book)
     shortcut = shortcut if shortcut and shortcut.usable and not launch_only else None
     loading = shortcut and shortcut.saved is not None
@@ -907,11 +935,34 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                 save_scene()
             return reply
 
+        unmeasured = []
+
+        def measure(action):
+            """With "look_s" the game is watched to the end before an invalid measurement is reported."""
+            if unmeasured:
+                return None
+            try:
+                with measuring():
+                    return action()
+            except NotMeasured as error:
+                if not look:
+                    raise
+                unmeasured.append(error)
+                return None
+
+        def keep(name):
+            """A full picture for people. One that does not come is noted; only a lost Vita ends the trial."""
+            try:
+                (directory / f"{name}.png").write_bytes(png(console.picture("full")))
+            except Frozen:
+                raise
+            except GameError as error:
+                record({"event": "no-picture", "name": name, "error": str(error)})
+
         def before(step):
             if hold and step == hold:
                 watcher.before = console.picture()
-                with measuring():
-                    measurement.before_action()
+                measure(measurement.before_action)
 
         def record(event):
             if event["event"] == "action-end" and measurement and event.get("ms") == HOLD * 1000:
@@ -920,13 +971,25 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
             timeline.write(json.dumps({"at_s": round(console.clock() - begun, 2), "event": event["event"], **details}) + "\n")
             if event["event"] == "checkpoint-pass":
                 log(event["name"])
+                if look:  # here, so that a slow picture does not use up the checkpoint's time
+                    keep(f"at-{event['name']}")
 
         playbook.execute(book, APP, console.call, (lambda name: watcher.observe(expects[name])) if launch_only else observe, record,
                          clock=lambda: int(console.clock() * 1e9), sleep=console.sleep,
                          attach=True, before_action=before)
         if measurement:
-            with measuring():
-                result["measured"] = measurement.collect()
+            measured = measure(measurement.collect)
+            if measured:
+                result["measured"] = measured
+            if look:
+                log("look")
+                until, count = console.clock() + look, 0
+                while console.clock() < until:
+                    count += 1
+                    keep(f"scene-{count:02}")
+                    console.sleep(min(LOOK_EVERY, max(0, until - console.clock())))
+            if unmeasured:
+                raise unmeasured[0]
         (directory / "screen.png").write_bytes(png(console.picture("full")))
         result["outcome"] = PASSED
     except Frozen as error:
@@ -981,7 +1044,7 @@ def diagnose(console, directory, reached, error):
     if getattr(error, "code", 1) == 2:
         return "not-set-up"
     try:
-        shown = console.picture("full", 15)
+        shown = console.picture("full")
     except Frozen:
         return "console-frozen"
     except GameError:

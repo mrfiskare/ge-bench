@@ -1005,9 +1005,11 @@ def games_config():
                 and isinstance(config.get("savestates", True), bool) and "stock" in profiles
                 and not profiles["stock"] and set(chosen) <= set(game_books()) and chosen
                 and all(set(p) <= {"plugin", "recorder", "frames"} for p in profiles.values())
-                and all(set(g) <= {"launch", "path", "route"} for g in chosen.values())):
+                and all(set(g) <= {"launch", "path", "route", "look_s"} for g in chosen.values())):
             raise ValueError("unexpected contents")
         for game in chosen.values():
+            if type(game.get("look_s", 0)) is not int or not 0 <= game.get("look_s", 0) <= 600:
+                raise ValueError("look_s is a whole number of seconds up to 600")
             if game.get("launch", "xmb") not in ("xmb", "helper") or (game.get("launch") == "helper" and "path" not in game):
                 raise ValueError("launch is xmb, or helper with a path")
     except FileNotFoundError as error:
