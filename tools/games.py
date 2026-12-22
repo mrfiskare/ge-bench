@@ -5,6 +5,7 @@ bench.py owns the command line and the connection. Everything here gets `call(*v
 which returns vitactl's answer or raises an exception with its exit code in `code`, so that the tests can put a
 simulated Vita behind it.
 """
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -32,10 +33,13 @@ OWN_FILES = [GUARD, SUPRX, *(f"{GUARD_DIR}/{n}" for n in ("request", "arm", "sta
              f"{NATIVERES}/bench.arm", f"{NATIVERES}/bench.tsv"]
 STATES = "ux0:pspemu/PSP/SAVESTATE"
 SLOTS = range(90, 100)
-WRITE_ROOTS = [TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *OWN_FILES, PLUGIN_LIST, PSP_SIDE, f"{NATIVERES}/log.txt"]
+# Captured frames that a diagnostic build of the fork writes (its GE_ORACLE option). They hold game memory.
+FRAMES = [f"{NATIVERES}/{name}.bin" for name in (*(f"ge-frame-{i:02}" for i in range(40)), *(f"ge-oracle-{i}" for i in (1, 2, 3)))]
+WRITE_ROOTS = [*FRAMES, TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *OWN_FILES, PLUGIN_LIST, PSP_SIDE, f"{NATIVERES}/log.txt"]
 
 # The guard and the recorder both measure this window, counted from when they accept the request.
 WARMUP, SAMPLE, HOLD = 4, 5, 10
+ANSWER = 30  # seconds the recorder may take to answer; a heavy game leaves its thread little time
 PRESS_AGAIN = 6  # seconds an unchanged menu is watched before its button is pressed once more
 UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
@@ -66,6 +70,20 @@ class GameError(Exception):
 
 class Frozen(GameError):
     """The Vita stopped answering."""
+
+
+class NotMeasured(GameError):
+    """The game went fine, but the numbers are missing or not valid."""
+
+
+@contextlib.contextmanager
+def measuring():
+    try:
+        yield
+    except Frozen:
+        raise
+    except GameError as error:
+        raise NotMeasured(str(error), 3) from error
 
 
 class NeedsPerson(GameError):
@@ -389,6 +407,24 @@ def without_psp_side(text):
                     if b"/nativeres.prx" not in line.lower() and not line.startswith(b"# NativeRes capture plugin"))
 
 
+def recorded_frames(console):
+    present = console.names(NATIVERES)
+    return [path for path in FRAMES if path.rsplit("/", 1)[1] in present]
+
+
+def fetch_frames(console, directory):
+    """Move recorded frames to the PC: each is deleted only once it is saved here."""
+    paths = recorded_frames(console)
+    for path in paths:
+        data = console.get(path)
+        if not data:
+            raise GameError(f"could not download {path}")
+        directory.mkdir(exist_ok=True)
+        (directory / path.rsplit("/", 1)[1]).write_bytes(data)
+        console.delete(path)
+    return len(paths)
+
+
 class Setup:
     """Installs one profile at a time. Removing touches only our own lines, whatever else has changed since."""
 
@@ -407,13 +443,18 @@ class Setup:
                 or any(get(path) is not None for path in (GUARD, SUPRX))):
             raise GameError("NativeRes or files of ge-bench are already installed; remove them first, "
                             "or run games-restore after an interrupted session")
+        if self.frames():
+            raise GameError(f"there are recorded frames in {NATIVERES} already; move them away first")
         backup = Path(backup)
         backup.mkdir(parents=True, exist_ok=True)
         (backup / "tai-config.txt").write_bytes(tai)
         if plugins is not None:
             (backup / "plugins.txt").write_bytes(plugins)
-        self.save({"had_plugin_list": plugins is not None, "backup": str(backup), "slots": []})
+        self.save({"had_plugin_list": plugins is not None, "backup": str(backup), "slots": [], "frames": True})
         self.console.put(GUARD, self.guard.read_bytes())
+
+    def frames(self):
+        return recorded_frames(self.console)
 
     def use(self, plugin):
         """Stock Adrenaline with the guard, or with a NativeRes plugin as well."""
@@ -463,6 +504,8 @@ class Setup:
         if not deployment["had_plugin_list"] and not (self.console.get(PLUGIN_LIST) or b"").strip():
             self.console.delete(PLUGIN_LIST)
         self.console.delete(*OWN_FILES, *(f"{STATES}/STATE{slot}.BIN" for slot in deployment["slots"]))
+        if deployment.get("frames"):  # there were none before the session
+            self.console.delete(*self.frames())
         self.reload()
 
 
@@ -696,7 +739,7 @@ class Measurement:
                 return True
             missing = now
             return False
-        self.console.wait(look, 10, f"readiness in {path}", 0.2)
+        self.console.wait(look, ANSWER, f"readiness in {path}", 0.2)
         return missing
 
     def after_action(self):
@@ -867,7 +910,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         def before(step):
             if hold and step == hold:
                 watcher.before = console.picture()
-                measurement.before_action()
+                with measuring():
+                    measurement.before_action()
 
         def record(event):
             if event["event"] == "action-end" and measurement and event.get("ms") == HOLD * 1000:
@@ -881,7 +925,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                          clock=lambda: int(console.clock() * 1e9), sleep=console.sleep,
                          attach=True, before_action=before)
         if measurement:
-            result["measured"] = measurement.collect()
+            with measuring():
+                result["measured"] = measurement.collect()
         (directory / "screen.png").write_bytes(png(console.picture("full")))
         result["outcome"] = PASSED
     except Frozen as error:
@@ -914,6 +959,13 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         result["closed"] = console.close()
         if result["closed"] != "closed" and result["outcome"] == PASSED:
             result["outcome"] = "did-not-close"
+        if profile.get("frames") and result["closed"] == "closed":
+            try:
+                result["frames"] = console.run(lambda: fetch_frames(console, directory / "frames"))
+            except NeedsPerson:
+                raise
+            except GameError as error:
+                result["frames_error"] = str(error)
     except NeedsPerson as error:
         result["closed"] = "needs a person"
         error.details["trial"] = result
@@ -935,7 +987,7 @@ def diagnose(console, directory, reached, error):
     except GameError:
         return "launch-error" if reached == "launch" else "adrenaline-stopped"
     (directory / "failure.png").write_bytes(png(shown))
-    return "blank-screen" if blank(shown) else "wrong-screen"
+    return "blank-screen" if blank(shown) else "not-measured" if isinstance(error, NotMeasured) else "wrong-screen"
 
 
 # --- a session of many trials -----------------------------------------------------------------

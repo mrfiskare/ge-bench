@@ -47,6 +47,8 @@ Build once with `python tools/bench.py build`. Then write `local/games.json`, wh
 - `recorder` says that the plugin was built with the recorder patch, as `scripts/ge-build-milestone.py` in the fork
   does. Without it there are no native and fallback counts, only the picture rate. The published v0.4.0 file also
   asks a question at the first game start, which would stop the test; the recorder build does not.
+- `"frames": true` is for a fork build with `--ge-oracle`, which records some captured frames. After the trial they are
+  moved to its `frames` directory on the PC. They hold game memory: never commit or upload them. Such a build is slow.
 - `auto_restart` allows the test to restart the Vita by itself when Adrenaline hangs. Leave it off unless the custom
   firmware survives a restart (Enso). When it is off, the test stops and asks for a person instead.
 - A game can have `"launch": "helper"` with a `path` such as `ms0:/PSP/GAME/NAME/EBOOT.PBP` to use ge-vita-companion's
@@ -97,6 +99,7 @@ judge whether a native picture is also right. All of it stays in `local/`.
 |---|---|
 | `passed` | The whole route, and a valid measurement |
 | `launch-error` | Adrenaline did not start, or the guard in it did not |
+| `not-measured` | The game reached the scene, but the numbers are missing or not valid; `error` says why |
 | `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
 | `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
 | `console-frozen` | The Vita itself stopped answering |

@@ -374,7 +374,9 @@ class Trials(Case):
     def test_late_press_and_lost_events_are_not_measurements(self):
         self.prepared("fork")
         self.vita.input_delay = 7
-        self.assertRegex(self.trial("fork")["error"], "too late")
+        late = self.trial("fork")
+        self.assertRegex(late["error"], "too late")
+        self.assertEqual(late["outcome"], "not-measured")
         self.vita.input_delay, self.vita.recorder_error = 0, True
         self.assertRegex(self.trial("fork")["error"], "lost events")
 
@@ -503,6 +505,23 @@ class Installing(Case):
         self.assertEqual(self.vita.files[games.PLUGIN_LIST], LIST)
         self.setup.end(self.deployment)
         self.assertEqual(self.vita.files, before)
+
+    def test_recorded_frames_are_moved_to_the_pc(self):
+        self.prepared("fork")
+        self.profiles["fork"]["frames"] = True
+        first, last = games.FRAMES[0], games.FRAMES[-1]
+        self.vita.files.update({first: b"one", last: b"two", f"{games.NATIVERES}/config.txt": b"theirs"})
+        self.assertEqual(self.trial("fork")["frames"], 2)
+        self.assertEqual((self.folder / "frames" / "ge-frame-00.bin").read_bytes(), b"one")
+        self.assertFalse({first, last} & set(self.vita.files))
+        self.vita.files[first] = b"left behind"
+        self.setup.end(self.deployment)
+        self.assertNotIn(first, self.vita.files)
+        self.assertEqual(self.vita.files[f"{games.NATIVERES}/config.txt"], b"theirs")
+        self.vita.files[first] = b"from someone else"
+        with self.assertRaisesRegex(games.GameError, "recorded frames"):
+            self.setup.begin(self.root / "again")
+        self.assertIn(first, self.vita.files)
 
     def test_changes_made_by_others_survive(self):
         self.prepared("fork")
