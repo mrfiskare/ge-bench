@@ -34,7 +34,7 @@ OWN_FILES = [GUARD, SUPRX, *(f"{GUARD_DIR}/{n}" for n in ("request", "arm", "sta
 STATES = "ux0:pspemu/PSP/SAVESTATE"
 SLOTS = range(90, 100)
 # Captured frames that a diagnostic build of the fork writes (its GE_ORACLE option). They hold game memory.
-FRAMES = [f"{NATIVERES}/{name}.bin" for name in (*(f"ge-frame-{i:02}" for i in range(40)), *(f"ge-oracle-{i}" for i in (1, 2, 3)))]
+FRAMES = [f"{NATIVERES}/{name}.bin" for name in (*(f"ge-frame-{i:02}" for i in (*range(40), *range(90, 98))), *(f"ge-oracle-{i}" for i in (1, 2, 3)))]
 WRITE_ROOTS = [*FRAMES, TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *OWN_FILES, PLUGIN_LIST, PSP_SIDE, f"{NATIVERES}/log.txt"]
 
 # The guard and the recorder both measure this window, counted from when they accept the request.
