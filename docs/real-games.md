@@ -3,8 +3,9 @@
 `bench.py` can launch a PSP game on the Vita, play to a fixed scene, measure it with stock Adrenaline and with
 NativeRes, and get the Vita back after a crash. Nobody has to watch.
 
-> **Status:** launching, screenshots, button presses and a whole stock trial of one game work on a real Vita. Save
-> states, NativeRes and the restarts have only been tested against a simulated one.
+> **Status:** stock Adrenaline works unattended on a real Vita, from launch to measurement, with save states; see the
+> [first session](commercial-game-benchmarks.md#unattended-stock-session--2026-12-22). NativeRes and the restarts after
+> a freeze have only been tested against a simulated Vita.
 
 ## How a trial works
 

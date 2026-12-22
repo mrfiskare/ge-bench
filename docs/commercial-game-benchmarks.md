@@ -1,5 +1,26 @@
 # Commercial PSP games on a physical Vita — 2026-12-21
 
+## Unattended stock session — 2026-12-22
+
+`tools/bench.py` ran both games without a person, on stock Adrenaline 8.0.2 and firmware 3.65, through the XMB. See
+[real-games.md](real-games.md) for the method. NativeRes was not installed.
+
+- **Launches:** Adrenaline started 20 times out of 20 through its own bubble. In the launch test each game reached its
+  first screen 5 times out of 5. There was no freeze and no restart. This cannot rule out a rare failure.
+- **Save states:** loading one from the XMB worked once for each game and led to the same scene.
+
+| Game | Start | Trial | Picture changes/s, 5 s of a 10 s press |
+|---|---|---:|---:|
+| God of War: Chains of Olympus | menus | 145 s | 35.29 |
+| God of War: Chains of Olympus | save state | 63 s | 35.40 |
+| Need for Speed: Underground Rivals | menus | 277 s | 30.07 |
+| Need for Speed: Underground Rivals | save state | 67 s | 29.97 |
+
+The displayed picture is one 480×272 buffer that the emulator overwrites while it is sampled, so most pictures change
+over two vblanks. The counter keeps 17 rows apart and counts the busiest one; counting any change gave 59.94/s.
+God of War is about 8% above the M3.2 value below. That trial used a PSP-side counter over the full 10 seconds, so
+the two are not directly comparable.
+
 ## M3.2 — measured stock gameplay on Adrenaline 8.0.2
 
 One valid assisted stock trial per game, launched manually from regular Adrenaline after direct-launch failures. The same save and Max Spec Trial Race were confirmed on screen; the owner verified movement and release. No NativeRes renderer was installed. NFS exited successfully via the PSP quit-to-XMB menu, followed by closing the Vita LiveArea card.

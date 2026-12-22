@@ -130,8 +130,8 @@ the newest 10 good and 10 failed runs of each kind stay in `local/runs/`, and 5 
 ## Real games without supervision
 
 `games`, `launch-test` and `games-learn` run the playbooks below without a person, measure stock and NativeRes in
-the same way and recover from most crashes. See [real-games.md](real-games.md). They have been tested against a
-simulated Vita only, so the supervised commands below remain until they have proven themselves on hardware.
+the same way and recover from most crashes. See [real-games.md](real-games.md). They work with stock Adrenaline on a
+Vita. The supervised commands below remain until NativeRes has been measured this way too.
 
 ## Commercial gameplay playbooks
 
