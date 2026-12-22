@@ -5,6 +5,7 @@ bench.py owns the command line and the connection. Everything here gets `call(*v
 which returns vitactl's answer or raises an exception with its exit code in `code`, so that the tests can put a
 simulated Vita behind it.
 """
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -36,6 +37,7 @@ WRITE_ROOTS = [TAI, *(f"{STATES}/STATE{slot}.BIN" for slot in SLOTS), *OWN_FILES
 
 # The guard and the recorder both measure this window, counted from when they accept the request.
 WARMUP, SAMPLE, HOLD = 4, 5, 10
+ANSWER = 30  # seconds the recorder may take to answer; a heavy game leaves its thread little time
 PRESS_AGAIN = 6  # seconds an unchanged menu is watched before its button is pressed once more
 UNREACHABLE = 4
 # After this many freezes a game is not started again with the same setup.
@@ -66,6 +68,20 @@ class GameError(Exception):
 
 class Frozen(GameError):
     """The Vita stopped answering."""
+
+
+class NotMeasured(GameError):
+    """The game went fine, but the numbers are missing or not valid."""
+
+
+@contextlib.contextmanager
+def measuring():
+    try:
+        yield
+    except Frozen:
+        raise
+    except GameError as error:
+        raise NotMeasured(str(error), 3) from error
 
 
 class NeedsPerson(GameError):
@@ -696,7 +712,7 @@ class Measurement:
                 return True
             missing = now
             return False
-        self.console.wait(look, 10, f"readiness in {path}", 0.2)
+        self.console.wait(look, ANSWER, f"readiness in {path}", 0.2)
         return missing
 
     def after_action(self):
@@ -867,7 +883,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         def before(step):
             if hold and step == hold:
                 watcher.before = console.picture()
-                measurement.before_action()
+                with measuring():
+                    measurement.before_action()
 
         def record(event):
             if event["event"] == "action-end" and measurement and event.get("ms") == HOLD * 1000:
@@ -881,7 +898,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                          clock=lambda: int(console.clock() * 1e9), sleep=console.sleep,
                          attach=True, before_action=before)
         if measurement:
-            result["measured"] = measurement.collect()
+            with measuring():
+                result["measured"] = measurement.collect()
         (directory / "screen.png").write_bytes(png(console.picture("full")))
         result["outcome"] = PASSED
     except Frozen as error:
@@ -935,7 +953,7 @@ def diagnose(console, directory, reached, error):
     except GameError:
         return "launch-error" if reached == "launch" else "adrenaline-stopped"
     (directory / "failure.png").write_bytes(png(shown))
-    return "blank-screen" if blank(shown) else "wrong-screen"
+    return "blank-screen" if blank(shown) else "not-measured" if isinstance(error, NotMeasured) else "wrong-screen"
 
 
 # --- a session of many trials -----------------------------------------------------------------

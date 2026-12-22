@@ -374,7 +374,9 @@ class Trials(Case):
     def test_late_press_and_lost_events_are_not_measurements(self):
         self.prepared("fork")
         self.vita.input_delay = 7
-        self.assertRegex(self.trial("fork")["error"], "too late")
+        late = self.trial("fork")
+        self.assertRegex(late["error"], "too late")
+        self.assertEqual(late["outcome"], "not-measured")
         self.vita.input_delay, self.vita.recorder_error = 0, True
         self.assertRegex(self.trial("fork")["error"], "lost events")
 

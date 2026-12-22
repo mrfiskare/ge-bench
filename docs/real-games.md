@@ -97,6 +97,7 @@ judge whether a native picture is also right. All of it stays in `local/`.
 |---|---|
 | `passed` | The whole route, and a valid measurement |
 | `launch-error` | Adrenaline did not start, or the guard in it did not |
+| `not-measured` | The game reached the scene, but the numbers are missing or not valid; `error` says why |
 | `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
 | `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
 | `console-frozen` | The Vita itself stopped answering |
