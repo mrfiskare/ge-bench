@@ -709,16 +709,30 @@ def read_sample(text, token):
             "buffers": len({base for _, _, base in rows})}
 
 
-def read_recording(text):
+def ages(times):
+    """How old a native picture is when it first shows: from the game's flip on the PSP to the Vita's display call.
+
+    The PSP and the Vita have their own clocks. The flip that the plugin noticed fastest aligns them, so every age is too
+    short by that one delay. Recorders before "seen" give no ages."""
+    both = times["game"].keys() & times["seen"].keys()
+    if not both:
+        return {}
+    offset = min(times["seen"][frame] - times["game"][frame] for frame in both)
+    found = [(shown - times["game"][frame] - offset) / 1000 for frame, shown in times.get("native", {}).items() if frame in both]
+    return {"frames": len(found), **{f"p{p}": round(percentile(found, p / 100), 1) for p in (50, 95, 99)}} if found else {}
+
+
+def read_recording(text, seconds=SAMPLE):
     """The recorder's own count of game frames, and of what NativeRes showed for them."""
     if not re.search(r"^gb1\tend\t0\t0$", text, re.M):
         raise GameError("the recorder lost events, so its recording is invalid")
-    events = {}
-    for kind, value in re.findall(r"^gb1\t(\w+)\t(\d+)\t\d+$", text, re.M):
+    events, times = {}, {"game": {}, "seen": {}}
+    for kind, value, frame in re.findall(r"^gb1\t(\w+)\t(\d+)\t(\d+)$", text, re.M):
         events.setdefault(kind, []).append(int(value))
+        times.setdefault(kind, {})[int(frame)] = int(value)
     shown = {kind: len(events.get(kind, [])) for kind in ("native", "repeat", "fallback")}
-    return {"game_fps": round(len(events.get("game", [])) / SAMPLE, 2),
-            "native_fps": round(shown["native"] / SAMPLE, 2), **shown,
+    return {"game_fps": round(len(events.get("game", [])) / seconds, 2),
+            "native_fps": round(shown["native"] / seconds, 2), **shown, "age_ms": ages(times),
             "native_interval_ms": intervals(events.get("native", [])),
             "clocks_mhz": {k: [int(a), int(b)] for k, a, b in re.findall(r"^env\t(\w+)_mhz\t(\d+)\t(\d+)$", text, re.M)}}
 
@@ -743,8 +757,8 @@ def read_reasons(text):
 class Measurement:
     """Starts the picture count, and the recorder if there is one, just before the long button press."""
 
-    def __init__(self, console, recorder):
-        self.console, self.recorder = console, recorder
+    def __init__(self, console, recorder, seconds=SAMPLE):
+        self.console, self.recorder, self.seconds = console, recorder, seconds
         self.token = secrets.token_hex(8)
         self.earliest = self.released = None
         self.texts = {}  # the raw files
@@ -753,7 +767,7 @@ class Measurement:
         console = self.console
         if self.recorder:
             console.put(f"{NATIVERES}/bench.arm",
-                        f"{self.token} {WARMUP * 1000:05} {SAMPLE * 1000:05}\n".encode())
+                        f"{self.token} {WARMUP * 1000:05} {self.seconds * 1000:05}\n".encode())
             self.earliest = self.ready(f"{NATIVERES}/bench.tsv", f"armed\t{self.token}\n")
         else:
             self.earliest = console.clock()
@@ -783,7 +797,9 @@ class Measurement:
             raise GameError("the measured button press never happened")
         if self.released - HOLD > self.earliest + WARMUP:
             raise GameError("the button was pressed too late for the measured window; the connection was slow")
+        return self.results()
 
+    def results(self):
         def sample():
             text = (self.console.get(f"{GUARD_DIR}/sample.tsv") or b"").decode("utf-8", "replace")
             if text.startswith("gg1\tstart"):
@@ -794,8 +810,8 @@ class Measurement:
             def recording():
                 text = (self.console.get(f"{NATIVERES}/bench.tsv") or b"").decode("utf-8", "replace")
                 return text if re.search(r"^gb1\t(end|error)\t0\t0$", text, re.M) else None
-            self.texts["bench"] = self.console.wait(recording, 20, "the recording")
-            result["recorder"] = read_recording(self.texts["bench"])
+            self.texts["bench"] = self.console.wait(recording, WARMUP + self.seconds + 11, "the recording")
+            result["recorder"] = read_recording(self.texts["bench"], self.seconds)
         return result
 
 
@@ -828,7 +844,7 @@ def without_start_times(book, patient=False, least=0):
 class Shortcut:
     """A save state of one game in one setup, made just before the measured scene.
 
-    It holds the PSP side of the renderer plugin too, so it is never shared between setups or plugin builds."""
+    It holds the PSP side of the renderer plugin too, so only builds with the same PSP side can share it."""
 
     def __init__(self, new_slot, note, saved=None):
         self.new_slot, self.note, self.saved = new_slot, note, saved
@@ -893,6 +909,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
     measurement = None if launch_only else Measurement(console, recorder)
     watcher.lines = {f"{watcher.game}/{s['checkpoint']}": s["letters"] for s in book["steps"] if "letters" in s}
     look = 0 if launch_only else game.get("look_s", 0)
+    still = 0 if launch_only else game.get("still_s", 0)
+    in_scene, standing = False, None
     watcher.unsure = UNSURE if look else None
     book = without_start_times(until_first_checkpoint(book) if launch_only else book,
                                isinstance(watcher, Teacher), PATIENCE_MS if look else 0)
@@ -938,9 +956,12 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
 
         def observe(name):
             reply = watcher.observe(expects[name])
-            if reply and reply["result"] == "pass" and name == scene["checkpoint"] and shortcut and not loading:
-                log("savestate-save")
-                save_scene()
+            if reply and reply["result"] == "pass" and name == scene["checkpoint"]:
+                nonlocal in_scene
+                in_scene = True
+                if shortcut and not loading:
+                    log("savestate-save")
+                    save_scene()
             return reply
 
         unmeasured = []
@@ -1019,6 +1040,13 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
             measured = measure(measurement.collect)
             if measured:
                 result["measured"] = measured
+            if still:
+                log("still")
+                standing = Measurement(console, recorder, still)
+                standing.before_action()
+                found = measure(standing.results)
+                if found:
+                    result["still"] = found
             if look:
                 log("look")
                 look_on()
@@ -1029,6 +1057,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         else:
             (directory / "screen.png").write_bytes(png(console.picture("full")))
         result["outcome"] = "unrecognized" if watcher.unrecognized else PASSED
+        if result.get("measured", {}).get("recorder", {}).get("native") == 0:
+            result.update(outcome="not-native", error="the plugin showed none of its own pictures in the measured scene")
     except Frozen as error:
         result.update(outcome="console-frozen", error=str(error))
     except (GameError, playbook.PlaybookError) as error:
@@ -1049,13 +1079,12 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
         except GameError as error:
             result.setdefault("error", str(error))
         timeline.close()
-        for name in ("sample", "bench"):
-            text = measurement and measurement.texts.get(name)
-            if text:  # also from a run that failed
-                (directory / f"{name}.tsv").write_text(text, encoding="utf-8", newline="\n")
+        for prefix, taken in (("", measurement), ("still-", standing)):
+            for name, text in (taken.texts if taken else {}).items():  # also from a run that failed
+                (directory / f"{prefix}{name}.tsv").write_text(text, encoding="utf-8", newline="\n")
     if watcher.unrecognized:
         result["unrecognized"] = watcher.unrecognized
-    if loading and result["outcome"] != PASSED:
+    if loading and not in_scene:  # what goes wrong after that is not the save state's fault
         shortcut.give_up()  # the next run takes the menus again
     try:
         result["closed"] = console.close()
@@ -1146,6 +1175,9 @@ def summarize(results, baseline="stock"):
                 recorded = [m["recorder"] for m in good if "recorder" in m]
                 for key in ("game_fps", "native_fps", "native", "repeat", "fallback") if recorded else ():
                     entry[key] = round(statistics.median(m[key] for m in recorded), 2)
+                old = [m["age_ms"]["p50"] for m in recorded if m.get("age_ms")]
+                if old:
+                    entry["age_p50_ms"] = round(statistics.median(old), 1)
             reasons = {}
             for run in runs:
                 for reason, count in run.get("capture", {}).get("reasons", {}).items():
@@ -1182,6 +1214,8 @@ def markdown(summary):
             lines += ["", f"{states} of {sum(e['runs'] for e in profiles.values())} runs started from a save state that "
                       "an earlier run of the same setup made; the others went through the menus."]
         for profile, e in profiles.items():
+            if "age_p50_ms" in e:
+                lines += ["", f"{profile}: a native picture is typically {e['age_p50_ms']:g} ms old when it first shows."]
             if "never_drew" in e:
                 lines += ["", f"**{profile} never drew a native frame:** {e['never_drew']}."]
             if "rejected_because" in e:

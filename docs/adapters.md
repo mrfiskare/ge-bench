@@ -59,6 +59,7 @@ Live format (no private paths or memory addresses):
 
 ```text
 gb1<TAB>game|native|repeat|fallback<TAB>timestamp_us<TAB>frame_id
+gb1<TAB>seen<TAB>timestamp_us<TAB>frame_id
 gb1<TAB>queue_latency<TAB>duration_us<TAB>frame_id
 gb1<TAB>capture_cpu|capture_run|capture_copy|stream_wait|recorder_busy<TAB>duration_us<TAB>frame_id
 gb1<TAB>copy_bytes<TAB>bytes<TAB>frame_id
@@ -73,6 +74,8 @@ The live adapter requires `boundary=display-setbuf` for the supplied patch. `gam
 is queue-call entry to successful display-buffer callback return, not input-to-photon
 or game-flip latency. No cross-processor subtraction is performed. A different
 boundary template is rejected rather than relabelling the observation.
+`seen` is the `game` flip on the Vita's clock, when the plugin learned of it. The importer accepts and skips it;
+`tools/games.py` uses it for the age of a picture (docs/real-games.md).
 Every display event must be immediately paired with its queue_latency row of the
 same ID; orphan, missing and malformed pairs fail. Unknown gb versions fail.
 
