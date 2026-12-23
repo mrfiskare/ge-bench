@@ -177,16 +177,18 @@ class Vita:
 
     def recorder(self):
         text = self.files.get(f"{games.NATIVERES}/bench.arm", b"").decode()
-        found = re.fullmatch(r"([0-9a-f]{16}) 04000 05000\n", text)
+        found = re.fullmatch(r"([0-9a-f]{16}) 04000 (05000|20000)\n", text)
         if self.plugin() and found and found[1] not in self.obeyed and int(self.now) % 2 == 0:
             self.obeyed.add(found[1])
             self.files[f"{games.NATIVERES}/bench.tsv"] = f"armed\t{found[1]}\n".encode()
             rows = ["env\tcpu_mhz\t444\t444"] + [f"gb1\tgame\t{i * 33333}\t{i}" for i in range(150)]
-            rows += [f"gb1\tnative\t{i * 33333}\t{i}" for i in range(140)] + [f"gb1\tfallback\t{i}\t{i}" for i in range(10)]
+            rows += [f"gb1\tseen\t{7000000 + i * 33333 + i % 3 * 1000}\t{i}" for i in range(150)]
+            rows += [f"gb1\tnative\t{7050000 + i * 33333}\t{i}" for i in range(self.natives)] + [f"gb1\tfallback\t{i}\t{i}" for i in range(10)]
             rows.append("gb1\terror\t0\t0" if self.recorder_error else "gb1\tend\t0\t0")
-            self.later(11, f"{games.NATIVERES}/bench.tsv", "\n".join([*rows, ""]).encode())
+            self.later(6 + int(found[2]) // 1000, f"{games.NATIVERES}/bench.tsv", "\n".join([*rows, ""]).encode())
 
     lost_presses = 0
+    natives = 140
 
     def press(self, button, ms):
         if self.screen == "menu" and self.lost_presses:
@@ -430,6 +432,23 @@ class Trials(Case):
         self.assertIn("at-menu", pictures, "the small picture takes its place")
         timeline = (self.folder / "timeline.jsonl").read_text()
         self.assertEqual(timeline.count('"no-picture"'), 1, "a full picture is not tried again and again")
+
+    def test_the_age_of_native_pictures_and_a_still_scene(self):
+        self.prepared("fork")
+        folder = self.root / "still"
+        result = games.trial(self.console, games.Watcher(self.console, self.references, "game", folder), BOOK,
+                             {"still_s": 20}, self.profiles["fork"], folder)
+        self.assertEqual(result["outcome"], "passed", result)
+        self.assertEqual(result["measured"]["recorder"]["age_ms"], {"frames": 140, "p50": 50.0, "p95": 50.0, "p99": 50.0})
+        self.assertEqual(result["still"]["recorder"]["native_fps"], 7.0, "140 pictures in 20 s")
+        self.assertTrue((folder / "still-bench.tsv").is_file())
+        old = "gb1\tgame\t1\t1\ngb1\tnative\t2\t1\ngb1\tend\t0\t0\n"
+        self.assertEqual(games.read_recording(old)["age_ms"], {}, "a recorder without the second clock")
+
+    def test_a_plugin_that_shows_nothing_of_its_own_has_not_passed(self):
+        self.prepared("fork")
+        self.vita.natives = 0
+        self.assertEqual(self.trial("fork")["outcome"], "not-native")
 
     def unknown(self, name):
         real = games.Watcher.looks
@@ -887,6 +906,22 @@ class CommandLine(Case):
         self.assertEqual(self.starts("--profile", "stock"), {"stock": menus})
         self.bench("games-restore", "--savestates")
         self.assertEqual([p for p in self.vita.files if p.startswith(games.STATES)], [f"{games.STATES}/STATE93.BIN"])
+
+    def test_builds_with_the_same_psp_side_share_a_scene(self):
+        import bench
+        (self.root / "side").write_bytes(b"the PSP side")
+        config = json.loads((self.root / "games.json").read_text())
+        config["profiles"]["fork"]["psp_side"] = str(self.root / "side")
+        (self.root / "newer").write_bytes(b"a newer plugin")
+        config["profiles"]["newer"] = {**config["profiles"]["fork"], "plugin": str(self.root / "newer")}
+        (self.root / "games.json").write_text(json.dumps(config))
+        both = ("--profile", "fork", "--profile", "newer")
+        self.assertEqual([start for start, _ in self.starts(*both).values()], ["menus", "savestate"])
+        self.vita.faults = {"driven": "crash"}
+        self.starts("--profile", "newer")
+        self.vita.faults = {}
+        self.assertEqual(self.starts("--profile", "fork"), {"fork": ("savestate", "passed")}, "a later crash keeps the scene")
+        self.assertTrue(bench.state_key({"psp_sides": {}}, "game", "fork") == "game/fork")
 
     def test_freeze_continue_and_restore(self):
         before = dict(self.vita.files)

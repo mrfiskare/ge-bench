@@ -1004,8 +1004,9 @@ def games_config():
         if not (known and isinstance(config.get("auto_restart", False), bool)
                 and isinstance(config.get("savestates", True), bool) and "stock" in profiles
                 and not profiles["stock"] and set(chosen) <= set(game_books()) and chosen
-                and all(set(p) <= {"plugin", "recorder", "frames"} for p in profiles.values())
-                and all(set(g) <= {"launch", "path", "route", "look_s"} for g in chosen.values())):
+                and all(set(p) <= {"plugin", "psp_side", "recorder", "frames"} for p in profiles.values())
+                and all(set(g) <= {"launch", "path", "route", "look_s", "still_s"}
+                        and g.get("still_s", 0) in range(0, 61) for g in chosen.values())):
             raise ValueError("unexpected contents")
         for game in chosen.values():
             if type(game.get("look_s", 0)) is not int or not 0 <= game.get("look_s", 0) <= 600:
@@ -1056,9 +1057,16 @@ def kept_states():
     return json.loads(GAMES_KEPT.read_text(encoding="utf-8")) if GAMES_KEPT.is_file() else {}
 
 
+def state_key(identity, game, profile):
+    """Builds with the same PSP side share a save state, and with it the same scene."""
+    side = identity.get("psp_sides", {}).get(profile)
+    return f"{game}/psp-{side[:12]}" if side else f"{game}/{profile}"
+
+
 def made_with(identity):
-    """A save state is only valid for the plugin build and the playbook that it was made with."""
-    return {f"{game}/{profile}": [identity["packages"].get(profile), identity["playbooks"][game]]
+    """A save state is only valid for the playbook and the plugin, or its PSP side if that is known, that made it."""
+    return {state_key(identity, game, profile): [identity.get("psp_sides", {}).get(profile) or identity["packages"].get(profile),
+                                                 identity["playbooks"][game]]
             for game in identity["games"] for profile in identity["profiles"]}
 
 
@@ -1091,6 +1099,9 @@ def games_missing(config, chosen, profiles, references, learning=False, launch_o
         plugin = config["profiles"][name].get("plugin")
         if name != "stock" and not (plugin and Path(plugin).is_file()):
             missing.append(f"plugin of the profile {name}")
+        side = config["profiles"][name].get("psp_side")
+        if side and not Path(side).is_file():
+            missing.append(f"PSP side of the profile {name}")
     for name in () if learning else chosen:
         game, wanted = config["games"][name], []
         if game.get("launch", "xmb") == "xmb":
@@ -1129,6 +1140,7 @@ def games_command(args):
     identity = {"command": args.command, "games": chosen, "profiles": profiles, "runs": args.runs,
                 "savestates": config.get("savestates", True), "launches": {name: config["games"][name] for name in chosen},
                 "packages": {n: sha256(config["profiles"][n]["plugin"]) for n in profiles if n != "stock"},
+                "psp_sides": {n: sha256(config["profiles"][n]["psp_side"]) for n in profiles if "psp_side" in config["profiles"][n]},
                 "playbooks": {n: sha256(game_books()[n]) for n in chosen}}
     if GAMES_STATE.is_file():
         state = json.loads(GAMES_STATE.read_text(encoding="utf-8"))
@@ -1155,7 +1167,7 @@ def games_command(args):
         say(f"{item['game']}, {item['profile']}, run {item['run']}")
         watch = (console, references, item["game"], own)
         watcher = games.Teacher(*watch, say=say) if learning else games.Watcher(*watch)
-        book, key = playbook_of(item["game"]), f"{item['game']}/{item['profile']}"
+        book, key = playbook_of(item["game"]), state_key(identity, item["game"], item["profile"])
 
         def note(slot):
             state["savestates"][key] = slot

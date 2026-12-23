@@ -124,6 +124,8 @@ pub fn game(now: u64, psp_time: u32, frame: u32) {
     if sampling(now) {
         read_clocks();
         append(&GAME, "game", GAME_TIME.load(Ordering::Relaxed), frame);
+        // The same flip on the Vita's clock. The smallest difference in a recording aligns the two clocks.
+        append(&GAME, "seen", now, frame);
     }
 }
 

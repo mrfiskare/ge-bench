@@ -35,7 +35,7 @@ same with and without NativeRes and hooks nothing.
 **Save states.** The first run of a game in a setup goes through the menus and has Adrenaline save a state just before
 the measured scene. The next runs load it from the XMB. A state contains the PSP half of NativeRes, so every setup
 gets its own. Working states stay on the Vita, so later sessions skip the menus as well; a new plugin build or a changed
-playbook replaces them. Only free slots from 90 to 99 are used. If a load fails, that run is reported as failed, the
+playbook replaces them. Builds whose PSP half is the same file can share one: see `psp_side`. Only free slots from 90 to 99 are used. If a load fails, that run is reported as failed, the
 state is deleted and the next run takes the menus. `games-restore --savestates` deletes the kept ones. `"savestates": false` turns this off.
 
 ## Prepare
@@ -59,6 +59,11 @@ Build once with `python tools/bench.py build`. Then write `local/games.json`, wh
   asks a question at the first game start, which would stop the test; the recorder build does not.
 - `"frames": true` is for a fork build with `--ge-oracle`, which records some captured frames. After the trial they are
   moved to its `frames` directory on the PC. They hold game memory: never commit or upload them. Such a build is slow.
+- `"psp_side": "C:/builds/fork/on-nativeres.prx"` in a profile names the PSP half inside its plugin. Profiles with the same
+  file then start from the same save state, in later sessions too, so they are measured in the same scene. A race with random
+  opponents is comparable only this way. Stock Adrenaline cannot load such a state. A state for an older PSP half stays on the
+  Vita until `games-restore --savestates`.
+- `"still_s": 20` in a game adds a second measurement without any input, after the button press: `still` in `result.json`.
 - `auto_restart` allows the test to restart the Vita by itself when Adrenaline hangs. Leave it off unless the custom
   firmware survives a restart (Enso). When it is off, the test stops and asks for a person instead.
 - A game can have `"launch": "helper"` with a `path` such as `ms0:/PSP/GAME/NAME/EBOOT.PBP` to use ge-vita-companion's
@@ -107,6 +112,7 @@ v0.4.0 file without `recorder` to see by picture whether it draws natively.
 |---|---|
 | Picture changes/s | How often the displayed picture changed, sampled at each vblank in the same way in every setup. This is the number to compare with stock |
 | Slowest 5% of intervals | The 95th percentile of the time between two changes |
+| `age_ms` in `result.json` | How old a native picture is when it first shows, from the game's flip to the plugin's display call. The latency that NativeRes adds; button to screen is not measured, and stock Adrenaline has no such number |
 | Native / repeated / fallback | What the recorder saw NativeRes display during the 5-second window |
 | Frames not taken, with reasons | The fork's own totals since the game started, if the build logs them |
 
@@ -118,6 +124,7 @@ judge whether a native picture is also right. All of it stays in `local/`.
 | `passed` | The whole route, and a valid measurement |
 | `launch-error` | Adrenaline did not start, or the guard in it did not |
 | `not-measured` | The game reached the scene, but the numbers are missing or not valid; `error` says why |
+| `not-native` | The game ran, but the plugin showed none of its own pictures in the measured scene |
 | `unrecognized` | With `look_s`: went on past a screen it did not know; `unrecognized` in `result.json` names it |
 | `blank-screen`, `wrong-screen` | Still running, but showing something else; see `failure.png` |
 | `adrenaline-stopped` | It started and then stopped responding, but the Vita still answers |
