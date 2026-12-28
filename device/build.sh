@@ -23,7 +23,7 @@ arm-vita-eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror device/guard/main.c -Wl,-
 vita-elf-create -e device/guard/exports.yml "$OUT/guard/guard.elf" "$OUT/guard/guard.velf"
 vita-make-fself -c "$OUT/guard/guard.velf" "$OUT/gebench_guard.suprx"
 
-for part in scene autoboot cadence; do
+for part in scene autoboot cadence geprobe; do
     rm -rf "$OUT/psp/$part"
     cp -r "device/$part" "$OUT/psp/$part"
     if [ "$part" = cadence ]; then cp device/autoboot/exports.exp "$OUT/psp/exports.exp"; fi
@@ -31,4 +31,5 @@ for part in scene autoboot cadence; do
 done
 cp "$OUT/psp/scene/EBOOT.PBP" "$OUT/psp/autoboot/gebench_boot.prx" "$OUT/"
 cp "$OUT/psp/cadence/gebench_cadence.prx" "$OUT/"
+cp "$OUT/psp/geprobe/EBOOT.PBP" "$OUT/geprobe.PBP"
 ls -l "$OUT"/*.vpk "$OUT"/*.suprx "$OUT"/*.PBP "$OUT"/*.prx
