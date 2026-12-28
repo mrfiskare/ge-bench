@@ -276,6 +276,15 @@ class Console:
             raise
         return local.read_bytes()
 
+    def get_log(self, remote):
+        """A file that may grow during a download, which get() returns as empty: ask again a few times."""
+        for _ in range(5):
+            data = self.get(remote)
+            if data != b"":
+                return data
+            self.sleep(1)
+        return self.get(remote)
+
     def put(self, remote, data):
         local = self.scratch / "upload.bin"
         local.write_bytes(data)
@@ -1067,7 +1076,7 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
     finally:
         try:
             if result["outcome"] != "console-frozen":
-                native = console.get(f"{NATIVERES}/log.txt")
+                native = console.get_log(f"{NATIVERES}/log.txt")
                 if native is not None:
                     (directory / "nativeres-log.txt").write_bytes(native)
                     reasons = read_reasons(native.decode("utf-8", "replace"))

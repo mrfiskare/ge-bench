@@ -261,6 +261,8 @@ class Results(unittest.TestCase):
         good = [self.add(day, "live-heavy") for day in range(1, 6)]
         failed = [self.add(day, "live-heavy", ok=False) for day in range(11, 14)]
         other = self.add(1, "gxm-vita")
+        real_games = [self.add(day, "games") for day in range(1, 6)]
+        lost_games = [self.add(day, "games", ok=False) for day in range(11, 14)]
         mine = bench.RUNS / "notes"
         mine.mkdir()
         bench.keep_command(type("Args", (), {"run": good[0].name}))
@@ -269,8 +271,8 @@ class Results(unittest.TestCase):
             path.mkdir(parents=True)
         bench.SESSION.write_text(json.dumps({"backup": str(backups[0])}))
         bench.clean(2)
-        left = [p for p in [*good, *failed, other, mine, *backups] if p.is_dir()]
-        self.assertEqual(left, [good[0], *good[3:], *failed[1:], other, mine, backups[0], *backups[3:]])
+        left = [p for p in [*good, *failed, other, *real_games, *lost_games, mine, *backups] if p.is_dir()]
+        self.assertEqual(left, [good[0], *good[3:], *failed[1:], other, *real_games, *lost_games[1:], mine, backups[0], *backups[3:]])
 
     def test_comparison_uses_the_platform_tolerance_and_reports_regressions(self):
         args = type("Args", (), {"percent": None})

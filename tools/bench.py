@@ -1270,11 +1270,12 @@ def find_run(text):
 
 
 def clean(keep=KEEP_RUNS):
-    """Delete old runs: of each kind, all but the newest good and the newest failed ones."""
+    """Delete old runs: of each kind, all but the newest good and the newest failed ones.
+    Good runs of real games stay: they take long to repeat, and no other copy of their raw data exists."""
     removed, seen = [], {}
     unfinished = json.loads(GAMES_STATE.read_text(encoding="utf-8"))["run"] if GAMES_STATE.is_file() else None
     for run in stored_runs():
-        if run["kept"] or run["run"] == unfinished:
+        if run["kept"] or run["run"] == unfinished or (run["name"] == "games" and run["ok"]):
             continue
         kind = run["name"], run["ok"]
         seen[kind] = seen.get(kind, 0) + 1

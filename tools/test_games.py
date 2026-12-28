@@ -450,6 +450,22 @@ class Trials(Case):
         self.vita.natives = 0
         self.assertEqual(self.trial("fork")["outcome"], "not-native")
 
+    def test_a_log_that_is_being_written_is_read_again(self):
+        self.prepared("fork")
+        call, log = self.console.raw, f"{games.NATIVERES}/log.txt"
+        for busy, outcome in ((3, "passed"), (99, "plugin-missing")):
+            tries = []
+
+            def writing(*args, timeout=None):
+                if args[:2] == ("download", log):
+                    tries.append(args)
+                    if len(tries) <= busy:
+                        raise Error("vitactl download: Downloaded 10 bytes but the Vita reported 20", 1)
+                return call(*args, timeout=timeout)
+            with self.subTest(busy=busy), patch.object(self.console, "raw", writing):
+                self.assertEqual(self.trial("fork")["outcome"], outcome)
+                self.assertLessEqual(len(tries), 6)
+
     def unknown(self, name):
         real = games.Watcher.looks
         return patch.object(games.Watcher, "looks", lambda watcher, screen: screen != name and real(watcher, screen))
