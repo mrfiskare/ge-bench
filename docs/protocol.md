@@ -131,6 +131,7 @@ reset the timer while they run.
 
 **Cleanup.** A measurement first undoes a session that was cut off, and replaces test apps left behind. Afterwards
 the newest 10 good and 10 failed runs of each kind stay in `local/runs/`, and 5 backups of the Vita's own files.
+Good runs of real games all stay; delete their folders by hand.
 `bench.py keep RUN` protects a baseline.
 
 ## Real games without supervision

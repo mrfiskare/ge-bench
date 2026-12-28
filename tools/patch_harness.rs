@@ -180,7 +180,7 @@ fn main() {
     let bytes = sys::OUTPUT.lock().unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     if matches!(scenario.as_str(), "normal" | "late" | "capacity") {
-        assert!(text.contains("gb1\tgame\t4324966295\t2\n"));
+        assert!(text.contains("gb1\tgame\t4324966295\t2\ngb1\tseen\t30000100\t2\n"));
         assert!(text.starts_with(
             "env\tcpu_mhz\t444\t444\nenv\tgpu_mhz\t111\t111\nenv\tbus_mhz\t222\t222\n"
         ));

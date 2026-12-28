@@ -1012,6 +1012,13 @@ pub fn import_live(run: &mut Run, text: &str) -> Result<usize> {
         if ended {
             return Err("gb1 data after end marker".into());
         }
+        if f[1] == "seen" {
+            // The time at which the plugin got to know of a game flip. Only the real-game test uses it.
+            if number(f[2])?.is_none() {
+                return Err("missing time of a seen flip".into());
+            }
+            continue;
+        }
         if pending.is_some() && f[1] != "queue_latency" {
             return Err("missing paired queue latency".into());
         }
