@@ -885,6 +885,16 @@ def scene_start(book):
     return max(i for i, s in enumerate(steps[:steps.index(measured_step(book))]) if "checkpoint" in s)
 
 
+def from_scene(book):
+    """The part that is played after a save state. A press that is repeated on a skipped screen is not needed there."""
+    steps = [dict(step) for step in book["steps"][scene_start(book):]]
+    shown = {step.get("checkpoint") for step in steps}
+    for step in steps:
+        if "again" in step and step["again"]["from"] not in shown:
+            del step["again"]
+    return {**book, "steps": steps}
+
+
 def follow(console, watcher, route, log):
     """Walk through the XMB."""
     def press(button):
@@ -929,7 +939,7 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
     result["start"] = "savestate" if loading else "menus"
     scene = None if launch_only else book["steps"][scene_start(book)]
     if loading:
-        book = {**book, "steps": book["steps"][scene_start(book):]}
+        book = from_scene(book)
     expects = {s["checkpoint"]: s for s in book["steps"] if "checkpoint" in s}
     try:
         console.delete(f"{NATIVERES}/log.txt", f"{NATIVERES}/bench.tsv", f"{NATIVERES}/bench.arm")
