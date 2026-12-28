@@ -27,8 +27,10 @@
 #define HEADER 64
 #define SMALL_W 240
 #define SMALL_H 136
+#define COPIES 6
 
 static uint64_t deadline; // 0: not armed
+static uint32_t line[1920]; // as wide as displayed() lets a picture be
 static uint8_t small[HEADER + SMALL_W * SMALL_H * 3];
 #define ROWS 17
 static struct { uint32_t us, changed, base; } samples[SAMPLES];
@@ -78,18 +80,27 @@ static int picture(const char *token, int full) {
         if (block < 0) return block;
         sceKernelGetMemBlockBase(block, (void **)&out);
     }
+    // Copied by rows into cached memory, and again if another buffer is shown afterwards: the renderer may have
+    // drawn into the first one meanwhile. If a picture is torn all the same, something wrote to the one on screen.
+    int copies = 0;
+    for (int i = 1; i <= COPIES && !copies; i++) {
+        SceDisplayFrameBuf after;
+        uint8_t *to = out + HEADER;
+        for (unsigned y = 0; y < h; y++) {
+            sceClibMemcpy(line, (const uint32_t *)frame.base + (y * frame.height / h) * frame.pitch, frame.width * 4);
+            for (unsigned x = 0; x < w; x++) {
+                uint32_t color = line[x * frame.width / w];
+                *to++ = color, *to++ = color >> 8, *to++ = color >> 16;
+            }
+        }
+        if (!displayed(&after) || after.width != frame.width || after.height != frame.height) break;
+        if (after.base == frame.base) copies = i;
+        else if (i < COPIES) frame = after;
+    }
     sceClibMemset(out, ' ', HEADER);
-    int n = sceClibSnprintf((char *)out, HEADER, "gg1\t%s\t%u\t%u", token, w, h);
+    int n = sceClibSnprintf((char *)out, HEADER, "gg1\t%s\t%u\t%u\t%d", token, w, h, copies);
     out[n] = '\t';
     out[HEADER - 1] = '\n';
-    uint8_t *to = out + HEADER;
-    for (unsigned y = 0; y < h; y++) {
-        const uint32_t *row = (const uint32_t *)frame.base + (y * frame.height / h) * frame.pitch;
-        for (unsigned x = 0; x < w; x++) {
-            uint32_t color = row[x * frame.width / w];
-            *to++ = color, *to++ = color >> 8, *to++ = color >> 16;
-        }
-    }
     // The PC checks token and size, so it never takes an unfinished file for a picture.
     int result = save(DIR "/picture", out, size);
     if (block >= 0) sceKernelFreeMemBlock(block);
