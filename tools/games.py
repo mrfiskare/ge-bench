@@ -97,11 +97,16 @@ class NeedsPerson(GameError):
 
 def parse_picture(data, token):
     """(width, height, RGB) of a complete picture with this token, else None."""
-    head = re.match(rb"gg1\t([0-9a-f]{16})\t(\d+)\t(\d+)\t *\n", data[:64])
+    head = re.match(rb"gg1\t([0-9a-f]{16})\t(\d+)\t(\d+)\t(?:\d+\t)? *\n", data[:64])
     if not head or head[1].decode() != token:
         return None
     width, height = int(head[2]), int(head[3])
     return (width, height, data[64:]) if len(data) == 64 + width * height * 3 else None
+
+
+def replaced(data):
+    """Whether the guard saw another picture on screen after each of its copies, so that this one may be torn."""
+    return re.match(rb"gg1\t[0-9a-f]{16}\t\d+\t\d+\t0\t", data[:64]) is not None
 
 
 def png(picture):
@@ -225,6 +230,7 @@ class Console:
         self.auto_restart, self.say, self.clock, self.sleep = auto_restart, say, clock, sleep
         self.armed_until = 0
         self.running = False  # a guard inside Adrenaline has reported
+        self.replaced = False  # the last picture may be torn, by the copying and not on screen
         self.scratch.mkdir(parents=True, exist_ok=True)
 
     def call(self, *args, timeout=25):
@@ -325,8 +331,12 @@ class Console:
 
     def picture(self, size="small"):
         token = self.ask(size)
-        return self.wait(lambda: parse_picture(self.get(f"{GUARD_DIR}/picture") or b"", token), PICTURE[size],
-                         "a picture of the screen", 0.3)
+
+        def look():
+            data = self.get(f"{GUARD_DIR}/picture") or b""
+            self.replaced = replaced(data)
+            return parse_picture(data, token)
+        return self.wait(look, PICTURE[size], "a picture of the screen", 0.3)
 
     def savestate(self, word, slot):
         """Have Adrenaline save or load a slot, and wait until the game goes on."""
@@ -1013,6 +1023,8 @@ def trial(console, watcher, book, game, profile, directory, *, launch_only=False
                         sizes.remove(size)
                 else:
                     (directory / f"{name}.png").write_bytes(png(shown))
+                    if console.replaced:
+                        record({"event": "picture-replaced-while-copied", "name": name, "size": size})
                     return
 
         def look_on():

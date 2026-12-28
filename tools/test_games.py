@@ -108,6 +108,7 @@ class Vita:
         return games.SUPRX.encode() in self.loaded
 
     loaded = b""
+    copies = 1
 
     def launch(self):
         self.loaded = self.files[games.TAI]
@@ -155,7 +156,7 @@ class Vita:
                     self.show(self.files[path].decode() if self.states_work else "garbage")
                 self.later(2, state, f"gg1\tdone\t{found[1]}\n".encode())
             elif found[2] in ("small", "full"):
-                head = f"gg1\t{found[1]}\t{SIZE[0]}\t{SIZE[1]}\t".encode()
+                head = f"gg1\t{found[1]}\t{SIZE[0]}\t{SIZE[1]}\t{self.copies}\t".encode()
                 self.files[f"{games.GUARD_DIR}/picture"] = head.ljust(63) + b"\n" + image(self.screen)
             else:
                 self.files[f"{games.GUARD_DIR}/sample.tsv"] = f"gg1\tready\t{found[1]}\n".encode()
@@ -403,6 +404,12 @@ class Trials(Case):
         self.assertGreater(seconds, 90)
         self.assertLessEqual({"at-menu", "at-playing", "at-moved", "scene-01", "scene-04", "screen"}, set(pictures))
         self.assertNotIn("at-menu", [p.stem for p in self.root.glob("trial-*/*.png")])
+
+    def test_a_picture_that_may_be_torn_is_noted(self):
+        self.prepared("fork")
+        self.vita.copies = 0
+        self.assertEqual(self.look()[0]["outcome"], "passed")
+        self.assertIn("picture-replaced-while-copied", (self.folder / "timeline.jsonl").read_text())
 
     def test_an_invalid_measurement_is_reported_after_the_look(self):
         self.prepared("fork")
@@ -729,6 +736,13 @@ class Pictures(Case):
         self.assertEqual(games.parse_picture(data, "0123456789abcdef"), (24, 14, image("menu")))
         self.assertIsNone(games.parse_picture(data[:-1], "0123456789abcdef"))
         self.assertIsNone(games.parse_picture(data, "f" * 16))
+
+    def test_the_guard_says_whether_a_picture_was_replaced_while_it_was_copied(self):
+        for copies, replaced in (("", False), ("0\t", True), ("6\t", False)):  # guards before this one said nothing
+            data = f"gg1\t0123456789abcdef\t24\t14\t{copies}".encode().ljust(63) + b"\n" + image("menu")
+            with self.subTest(copies):
+                self.assertEqual(games.parse_picture(data, "0123456789abcdef"), (24, 14, image("menu")))
+                self.assertEqual(games.replaced(data), replaced)
 
     def test_screens_that_look_alike_need_a_region(self):
         one = bytearray(image("list"))

@@ -117,7 +117,9 @@ v0.4.0 file without `recorder` to see by picture whether it draws natively.
 | Frames not taken, with reasons | The fork's own totals since the game started, if the build logs them |
 
 Each trial's directory holds a screenshot, the timeline, the recording and NativeRes's log. A screenshot is needed to
-judge whether a native picture is also right. All of it stays in `local/`.
+judge whether a native picture is also right. The guard copies a picture again if the screen changed to another buffer
+meanwhile; `picture-replaced-while-copied` in the timeline means that this never worked, so the picture may be torn
+although the screen was not. All of it stays in `local/`.
 
 | Outcome | What was seen |
 |---|---|
