@@ -601,6 +601,16 @@ class SaveStates(Case):
         self.assertEqual({p: d for p, d in self.vita.files.items() if p.startswith(games.STATES)},
                          {f"{games.STATES}/STATE90.BIN": b"the owner's own"})
 
+    def test_a_press_repeated_on_a_skipped_screen_is_left_out(self):
+        steps = [dict(step) for step in BOOK["steps"]]
+        steps[2]["again"] = {"target": "cross", "from": "menu"}
+        with patch.dict(BOOK, steps=steps):
+            self.assertEqual([self.run_one()["start"], self.run_one()["outcome"]], ["menus", "passed"])
+        self.assertIn("again", steps[2], "the route itself stays as it is")
+        for path in (Path(__file__).resolve().parents[1] / "playbooks").glob("*.json"):
+            with self.subTest(path.stem):
+                games.playbook.validate(games.from_scene(json.loads(path.read_text())))
+
     def test_bad_state_is_reported_and_the_menus_are_used_again(self):
         self.run_one()
         self.vita.states_work = False
