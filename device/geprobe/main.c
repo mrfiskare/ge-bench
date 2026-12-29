@@ -192,6 +192,8 @@ static void fill(const char *name, int large, int format, int bits, int mixed) {
 }
 
 static void vertices(void) {
+    // Outside the list: the next list is written over the memory of the last one.
+    static FlatVertex __attribute__((aligned(64))) small[4];
     // 16 strips of 4,000 corners: triangles of 2 pixels
     begin(0, GU_PSM_5650, 512, 480, 272, 0x110000);
     sceGuColor(0xffffffff);
@@ -202,10 +204,11 @@ static void vertices(void) {
     sceGuFinish();
     int us = run();
     line("VERTICES 64000 us=%d per_second=%d", us, us > 0 ? (int)(64000LL * 1000000 / us) : 0);
+    for (int i = 0; i < 4; i++) small[i] = (FlatVertex){i / 2, (i & 1) * 2 + 20, 0};
     begin(0, GU_PSM_5650, 512, 480, 272, 0x110000);
     for (int i = 0; i < 4000; i++) {
         sceGuColor(0xff000000 | i);
-        sceGuDrawArray(GU_TRIANGLE_STRIP, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 4, 0, v);
+        sceGuDrawArray(GU_TRIANGLE_STRIP, GU_VERTEX_16BIT | GU_TRANSFORM_2D, 4, 0, small);
     }
     sceGuFinish();
     line("DRAWS 4000 us=%d", run());
