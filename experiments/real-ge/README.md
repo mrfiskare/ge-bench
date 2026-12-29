@@ -8,3 +8,6 @@ The scripts replay the public recordings of `hrydgard/ppsspp-framedumps` with PP
 are those of the machine they were written on. `run.py` makes the plain pictures and costs, `hi.py` the large ones,
 `tab.py` compares, `sum.py` and `cost2mb.py` estimate frame times from speeds published for a real PSP. Nothing here
 has run on a Vita.
+
+`passes.py` counts the render passes that a renderer for the large picture could leave to the PSP's own chip, which
+draws every frame at 480x272 anyway: those whose pictures the game does not show about as large as they were drawn.
