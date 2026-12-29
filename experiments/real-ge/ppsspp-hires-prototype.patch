@@ -1,0 +1,775 @@
+diff --git a/Core/System.cpp b/Core/System.cpp
+index 5fd1c2d..3a736c7 100644
+--- a/Core/System.cpp
++++ b/Core/System.cpp
+@@ -528,6 +528,7 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
+ 		break;
+ 	}
+ 	case IdentifiedFileType::PPSSPP_GE_DUMP:
++		if (getenv("HIRES")) Memory::g_MemorySize = Memory::RAM_DOUBLE_SIZE; // room for the hires test
+ 		// Try to grab the disc ID from the filename or GE dump.
+ 		if (DiscIDFromGEDumpPath(g_CoreParameter.fileToStart, fileLoader, &geDumpDiscID)) {
+ 			// Store in SFO, otherwise it'll generate a fake disc ID.
+diff --git a/GPU/CMakeLists.txt b/GPU/CMakeLists.txt
+index 7a23a6d..2b1a9b3 100644
+--- a/GPU/CMakeLists.txt
++++ b/GPU/CMakeLists.txt
+@@ -187,6 +187,8 @@ set(GPU_SOURCES
+ 	Math3D.cpp
+ 	Math3D.h
+ 	Software/BinManager.cpp
++	Software/HwStats.cpp
++	Software/hires.c
+ 	Software/BinManager.h
+ 	Software/Clipper.cpp
+ 	Software/Clipper.h
+diff --git a/GPU/Debugger/Playback.cpp b/GPU/Debugger/Playback.cpp
+index 72bf44c..72c27f9 100644
+--- a/GPU/Debugger/Playback.cpp
++++ b/GPU/Debugger/Playback.cpp
+@@ -15,6 +15,7 @@
+ // Official git repository and contact information can be found at
+ // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+ 
++#include "GPU/Software/HwStats.h"
+ #include <algorithm>
+ #include <atomic>
+ #include <climits>
+@@ -57,6 +58,9 @@
+ #include "GPU/Debugger/Record.h"
+ #include "GPU/Debugger/RecordFormat.h"
+ 
++#include "GPU/Software/hires.h"
++extern u32 g_hiresMemory;
++
+ namespace GPURecord {
+ 
+ // Provide the illusion of synchronous execution, although the playback is actually running on a different thread.
+@@ -96,6 +100,9 @@ static std::vector<u8> lastExecPushbuf;
+ // Alternatively, get rid of it, but the code is written in a way that makes it difficult (you'll see if you try).
+ static std::thread replayThread;
+ 
++static u32 g_hiresArena = 0;
++static bool g_hires = false;
++
+ static std::mutex opStartLock;
+ static std::condition_variable g_condOpStartWait;
+ 
+@@ -431,7 +438,7 @@ class DumpExecute {
+ 	u32 execListBuf = 0;
+ 	u32 execListPos = 0;
+ 	u32 execListID = 0;
+-	const int LIST_BUF_SIZE = 256 * 1024;
++	const int LIST_BUF_SIZE = 8 * 1024 * 1024;
+ 	std::vector<u32> execListQueue;
+ 	// Control points of the patch Init() draws to reset the zero-normal state.
+ 	u32 resetPatch_ = 0;
+@@ -484,6 +491,8 @@ class DumpExecute {
+ 	uint32_t version_ = 0;
+ 
+ 	int resumeIndex_ = -1;
++	u32 hiresDisplay_ = 0;
++	void StartHires();
+ };
+ 
+ void DumpExecute::SyncStall() {
+@@ -511,7 +520,7 @@ void DumpExecute::SyncStall() {
+ void DumpExecute::Registers(u32 ptr, u32 sz) {
+ 	// Whole commands only, and a block too big for the list buffer goes in pieces.
+ 	sz &= ~3;
+-	const u32 maxChunk = LIST_BUF_SIZE / 2;
++	const u32 maxChunk = 4096;
+ 	while (sz > maxChunk) {
+ 		Registers(ptr, maxChunk);
+ 		ptr += maxChunk;
+@@ -547,7 +556,7 @@ void DumpExecute::Registers(u32 ptr, u32 sz) {
+ 	}
+ 	u32 pendingSize = (u32)execListQueue.size() * sizeof(u32);
+ 	// Validate space for jump.
+-	u32 allocSize = pendingSize + sz + 8;
++	u32 allocSize = g_hires ? hr_bound((pendingSize + sz) / 4) * 4 + 4096 : pendingSize + sz + 8;
+ 	if (execListPos + allocSize >= execListBuf + LIST_BUF_SIZE) {
+ 		// Finish this list, wait for the GE to run it, and start a new one at the buffer's start. Jumping
+ 		// back instead let the next lap overwrite commands the GE hadn't reached yet: Warriors (14660) lost
+@@ -566,6 +575,7 @@ void DumpExecute::Registers(u32 ptr, u32 sz) {
+ 		gpu->EnableInterrupts(true);
+ 	}
+ 
++	const u32 hiresStart = execListPos;
+ 	Memory::MemcpyUnchecked(execListPos, execListQueue.data(), pendingSize);
+ 	execListPos += pendingSize;
+ 	u32 writePos = execListPos;
+@@ -638,13 +648,49 @@ void DumpExecute::Registers(u32 ptr, u32 sz) {
+ 		}
+ 	}
+ 
++	if (g_hires) {
++		std::vector<u32> in((execListPos - hiresStart) / 4), out(hr_bound((int)in.size()));
++		Memory::MemcpyUnchecked(in.data(), hiresStart, (u32)in.size() * 4);
++		const int n = hr_words(in.data(), (int)in.size(), out.data());
++		Memory::MemcpyUnchecked(hiresStart, out.data(), n * 4);
++		execListPos = hiresStart + n * 4;
++	}
+ 	execListQueue.clear();
+ }
+ 
++static void SaveHires(u32 display) {
++	const char *file = getenv("HIRES");
++	FILE *f = file ? fopen(file, "wb") : nullptr;
++	if (!f)
++		return;
++	const u16 *hi = (const u16 *)Memory::GetPointerUnchecked(g_hiresMemory);
++	fprintf(f, "P6\n960 544\n255\n");
++	for (int i = 0; i < 960 * 544; i++) {
++		const u16 c = hi[i];
++		const int hf = hr_format();
++		const u8 rgb[3] = { (u8)(hf == 2 ? (c & 15) * 17 : (c & 31) * 255 / 31), (u8)(hf == 2 ? (c >> 4 & 15) * 17 : hf == 1 ? (c >> 5 & 31) * 255 / 31 : (c >> 5 & 63) * 255 / 63), (u8)(hf == 2 ? (c >> 8 & 15) * 17 : hf == 1 ? (c >> 10 & 31) * 255 / 31 : (c >> 11) * 255 / 31) };
++		fwrite(rgb, 1, 3, f);
++	}
++	fclose(f);
++	const HrStats &s = hr_stats;
++	std::string name = std::string(file) + ".txt";
++	if ((f = fopen(name.c_str(), "w"))) {
++		fprintf(f, "shown=%d owner=%08x display=%08x prims=%d hi=%d resolves=%d loads=%d switches=%d self=%d zchanges=%d depthtex=%d doubled=%d wraps=%d curved=%d alpha=%d backpx=%d lowpx=%d segments=%d backdraws=%d\n",
++			(hr_owner() & 0x1fffff) == (display & 0x1fffff) && hr_owner(), hr_owner(), display, s.prims, s.hi_prims, s.resolves, s.loads, s.switches, s.self, s.z_changes, s.depth_textures, s.doubled, s.arena_wraps, s.own, s.alpha, s.back_px, s.low_px, s.low_segments, s.back_draws);
++		fclose(f);
++	}
++}
++
+ void DumpExecute::SubmitListEnd() {
+ 	if (execListPos == 0 || g_cancelled) {
+ 		return;
+ 	}
++	if (g_hires) {
++		u32 out[512];
++		const int n = hr_finish(out);
++		Memory::MemcpyUnchecked(execListPos, out, n * 4);
++		execListPos += n * 4;
++	}
+ 
+ 	// There's always space for the end, same size as a jump.
+ 	Memory::WriteUnchecked_U32(GE_CMD_FINISH << 24, execListPos);
+@@ -657,6 +703,35 @@ void DumpExecute::SubmitListEnd() {
+ 
+ 	SyncStall();
+ 	ExecuteOnMain(Operation{ OpType::ListSync, execListID });
++	if (g_hires) {
++		gpu->Flush();
++		SaveHires(hiresDisplay_);
++	}
++}
++
++void DumpExecute::StartHires() {
++	g_hires = getenv("HIRES") != nullptr;
++	if (!g_hires)
++		return;
++	for (const Command &cmd : commands_)
++		if (cmd.type == CommandType::DISPLAY)
++			memcpy(&hiresDisplay_, pushbuf_.data() + cmd.ptr, 4);
++	if (!g_hiresMemory) {
++		u32 size = 0x200000;
++		g_hiresMemory = userMemory.Alloc(size, true, "hires picture");
++		size = 0x400000;
++		g_hiresArena = userMemory.Alloc(size, true, "hires vertices");
++	}
++	HrSetup setup{};
++	setup.memory = [](void *, uint32_t a, uint32_t n) -> void * { return Memory::IsValidRange(a, n) ? Memory::GetPointerWriteUnchecked(a) : nullptr; };
++	setup.hi_color = 0x200000;
++	setup.hi_depth = 0x300000;
++	setup.hi_texture = g_hiresMemory;
++	setup.arena = g_hiresArena;
++	setup.arena_size = 0x400000;
++	setup.format = getenv("HRFORMAT") ? atoi(getenv("HRFORMAT")) : 0;
++	setup.display = hiresDisplay_;
++	hr_init(&setup, gstate.cmdmem);
+ }
+ 
+ void DumpExecute::Init(u32 ptr, u32 sz) {
+@@ -675,6 +750,7 @@ void DumpExecute::Init(u32 ptr, u32 sz) {
+ 	}
+ 	gstate.Restore(context, oldLayout);
+ 	ExecuteOnMain(Operation{ OpType::ReapplyGfxState });
++	StartHires();
+ 	fbPtr_ = gstate.fbptr & 0x00FFFFFF;
+ 	fbWidth_ = gstate.fbwidth & 0x00FFFFFF;
+ 	fbFormat_ = gstate.framebufpixformat & 3;
+@@ -1200,6 +1276,7 @@ ReplayResult DumpExecute::Run() {
+ 	if (gpu)
+ 		gpu->SetAddrTranslation(0x400);
+ 
++	if (resumeIndex_ < 0) HwStats::Run();
+ 	if (resumeIndex_ >= 0) {
+ 		SyncStall();
+ 	}
+diff --git a/GPU/GPU.cpp b/GPU/GPU.cpp
+index ddd4121..04474c7 100644
+--- a/GPU/GPU.cpp
++++ b/GPU/GPU.cpp
+@@ -53,7 +53,7 @@ static GPUCommon *CreateGPUCore(GPUCore gpuCore, GraphicsContext *ctx, Draw::Dra
+ 	case GPUCORE_GLES:
+ 		// Disable GLES on ARM Windows (but leave it enabled on other ARM platforms).
+ #if PPSSPP_API(ANY_GL)
+-		return new GPU_GLES(ctx, draw);
++		return nullptr;
+ #else
+ 		return nullptr;
+ #endif
+diff --git a/GPU/Software/BinManager.cpp b/GPU/Software/BinManager.cpp
+index 803c348..c010ec3 100644
+--- a/GPU/Software/BinManager.cpp
++++ b/GPU/Software/BinManager.cpp
+@@ -29,6 +29,7 @@
+ #include "Core/System.h"
+ #include "GPU/Common/TextureDecoder.h"
+ #include "GPU/Software/BinManager.h"
++#include "GPU/Software/HwStats.h"
+ #include "GPU/Software/Rasterizer.h"
+ #include "GPU/Software/RasterizerRectangle.h"
+ #include "GPU/Software/SoftGpu.h"
+@@ -527,6 +528,7 @@ void BinManager::AddTriangle(const VertexData &v0, const VertexData &v1, const V
+ 	if ((int64_t)d01.x * d02.y - (int64_t)d01.y * d02.x <= 0)
+ 		return;
+ 
++	if (HwStats::on) HwStats::Tri(v0, v1, v2, State().throughMode);
+ 	// Was it fully outside the scissor?
+ 	const BinCoords range = Range(v0, v1, v2);
+ 	if (range.Invalid())
+@@ -554,6 +556,7 @@ void BinManager::PushItem(BinItemType type, const BinCoords &range, const Vertex
+ }
+ 
+ void BinManager::AddClearRect(const VertexData &v0, const VertexData &v1) {
++	if (HwStats::on) HwStats::Rect(v0, v1, State().throughMode);
+ 	const BinCoords range = Range(v0, v1);
+ 	if (range.Invalid())
+ 		return;
+@@ -566,6 +569,7 @@ void BinManager::AddClearRect(const VertexData &v0, const VertexData &v1) {
+ }
+ 
+ void BinManager::AddRect(const VertexData &v0, const VertexData &v1) {
++	if (HwStats::on) HwStats::Rect(v0, v1, State().throughMode);
+ 	const BinCoords range = Range(v0, v1);
+ 	if (range.Invalid())
+ 		return;
+@@ -578,6 +582,7 @@ void BinManager::AddRect(const VertexData &v0, const VertexData &v1) {
+ }
+ 
+ void BinManager::AddSprite(const VertexData &v0, const VertexData &v1) {
++	if (HwStats::on) HwStats::Rect(v0, v1, State().throughMode);
+ 	const BinCoords range = Range(v0, v1);
+ 	if (range.Invalid())
+ 		return;
+diff --git a/GPU/Software/HwStats.cpp b/GPU/Software/HwStats.cpp
+new file mode 100644
+index 0000000..762e291
+--- /dev/null
++++ b/GPU/Software/HwStats.cpp
+@@ -0,0 +1,97 @@
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <algorithm>
++#include "GPU/GPUState.h"
++#include "GPU/Software/HwStats.h"
++namespace HwStats {
++struct T { u32 a; double tris, ns1, ns2, px; }; static T tg[64]; static int nt;
++static T &Target() { u32 a = gstate.getFrameBufRawAddress(); for (int i = 0; i < nt; ++i) if (tg[i].a == a) return tg[i]; if (nt < 63) tg[nt++].a = a; return tg[nt - 1]; }
++S s; 
++static const char *path = getenv("HWSTATS");
++bool on = path != nullptr;
++static struct AtExit { ~AtExit() { if (!on) return; FILE *f = fopen(path, "w"); if (!f) return; const double *d = (const double *)&s; for (size_t i = 0; i < sizeof(s) / 8; ++i) fprintf(f, "%.0f ", d[i]); T *m = &tg[0]; for (int i = 1; i < nt; ++i) if (tg[i].tris > m->tris) m = &tg[i]; double mixed = 0; for (int i = 0; i < nt; ++i) mixed += &tg[i] == m ? tg[i].ns2 : tg[i].ns1; fprintf(f, "%.0f %.0f %.0f %.0f\n", mixed, m->ns1, m->ns2, m->px); fclose(f); } } atExit;
++void Run() { s.runs++; }
++void Vertices(u32 vt, int n) {
++	s.prims++; s.verts += n;
++	double ns = 30;
++	if (!(vt & GE_VTYPE_THROUGH)) {
++		if (vt & GE_VTYPE_WEIGHT_MASK) ns += 25 * (1 + ((vt & GE_VTYPE_WEIGHTCOUNT_MASK) >> GE_VTYPE_WEIGHTCOUNT_SHIFT));
++		if (gstate.isLightingEnabled()) for (int i = 0; i < 4; ++i) if (gstate.isLightChanEnabled(i)) ns += gstate.isDirectionalLight(i) ? 25 : 87;
++	}
++	if (vt & GE_VTYPE_IDX_MASK) ns += 100;
++	s.vertNs += n * ns;
++}
++static double Clip(const double (*in)[2], int n) {
++	// area inside the scissor and region
++	double p[16][2], q[16][2]; for (int i = 0; i < n; ++i) { p[i][0] = in[i][0]; p[i][1] = in[i][1]; }
++	const double lim[4] = { (double)std::max(gstate.getScissorX1(), 0), (double)std::min(gstate.getScissorX2(), gstate.getRegionX2()) + 1, (double)gstate.getScissorY1(), (double)std::min(gstate.getScissorY2(), gstate.getRegionY2()) + 1 };
++	for (int e = 0; e < 4 && n; ++e) {
++		const int c = e >> 1; const double sg = (e & 1) ? -1 : 1; int m = 0;
++		for (int i = 0; i < n; ++i) {
++			const double *a = p[i], *b = p[(i + 1) % n];
++			const double da = sg * (a[c] - lim[e]), db = sg * (b[c] - lim[e]);
++			if (da >= 0) { q[m][0] = a[0]; q[m][1] = a[1]; ++m; }
++			if ((da >= 0) != (db >= 0)) { const double t = da / (da - db); q[m][0] = a[0] + t * (b[0] - a[0]); q[m][1] = a[1] + t * (b[1] - a[1]); ++m; }
++		}
++		n = m; memcpy(p, q, sizeof(p));
++	}
++	double A = 0; for (int i = 0; i < n; ++i) { const double *a = p[i], *b = p[(i + 1) % n]; A += a[0] * b[1] - a[1] * b[0]; }
++	return fabs(A) / 2;
++}
++static void Fill(double px, double texelsPerPx, bool through) {
++	s.px += px; if (through) s.pxThrough += px;
++	if (gstate.FrameBufStride() < 480) s.rttPx += px;
++	double base = gstate.FrameBufFormat() == GE_FORMAT_8888 ? 2.18 : 1.95;
++	if (gstate.isFogEnabled() && !through && !gstate.isModeClear()) base *= 1.4;
++	double c1 = 0, c2 = 0;
++	if (gstate.isTextureMapEnabled() && !gstate.isModeClear()) {
++		static const double perTexel[16] = { 9.3, 9.3, 9.3, 18.5, 0.83, 1.76, 9.3, 18.5, 11, 21, 21, 21, 21, 21, 21, 21 };
++		static const double bits[16] = { 16, 16, 16, 32, 4, 8, 16, 32, 4, 8, 8, 8, 8, 8, 8, 8 };
++		const int f = gstate.getTextureFormat();
++		const double bytes = gstate.getTextureWidth(0) * gstate.getTextureHeight(0) * bits[f] / 8;
++		double k = perTexel[f]; if (!gstate.isTextureSwizzled() && f < 8) k *= 1.8;
++		if (bytes > 8192) {
++			double t1 = texelsPerPx, t2 = texelsPerPx / 4;
++			if (gstate.isMipmapEnabled()) { t1 = std::min(t1, 1.0); t2 = std::min(t2, 1.0); }
++			c1 = std::min(t1 * k, std::max(43.0, k)); c2 = std::min(t2 * k, std::max(43.0, k));
++		}
++	}
++	T &g = Target(); g.ns1 += px * (base + c1); g.ns2 += 4 * px * (base + c2); g.px += px;
++	s.ns1 += px * (base + c1); s.ns2 += 4 * px * (base + c2);
++}
++static double Uv(const VertexData &a, const VertexData &b, const VertexData &c, bool through) {
++	double x1 = b.texturecoords.x - a.texturecoords.x, y1 = b.texturecoords.y - a.texturecoords.y, x2 = c.texturecoords.x - a.texturecoords.x, y2 = c.texturecoords.y - a.texturecoords.y;
++	double u = fabs(x1 * y2 - x2 * y1) / 2; if (!through) u *= (double)gstate.getTextureWidth(0) * gstate.getTextureHeight(0);
++	return std::isfinite(u) ? u : 0;
++}
++static bool Lost(const VertexData *const *v, int n, bool &shift) {
++	const double cx = getFloat24(gstate.viewportxcenter), cy = getFloat24(gstate.viewportycenter);
++	double lo[2] = { 1e9, 1e9 }, hi[2] = { -1e9, -1e9 }; bool lost = false;
++	for (int i = 0; i < n; ++i) {
++		const double x = (v[i]->screenpos.x + (int)gstate.getOffsetX16()) / 16.0 - cx, y = (v[i]->screenpos.y + (int)gstate.getOffsetY16()) / 16.0 - cy;
++		if (fabs(x) >= 1023.9 || fabs(y) >= 1023.9) lost = true;
++		lo[0] = std::min(lo[0], x); hi[0] = std::max(hi[0], x); lo[1] = std::min(lo[1], y); hi[1] = std::max(hi[1], y);
++	}
++	shift = hi[0] - lo[0] < 2040 && hi[1] - lo[1] < 2040;
++	return lost;
++}
++void Tri(const VertexData &a, const VertexData &b, const VertexData &c, bool through) {
++	s.tris++;
++	const double p[3][2] = { { a.screenpos.x / 16.0, a.screenpos.y / 16.0 }, { b.screenpos.x / 16.0, b.screenpos.y / 16.0 }, { c.screenpos.x / 16.0, c.screenpos.y / 16.0 } };
++	const double A = fabs((p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1])) / 2;
++	const double px = Clip(p, 3); if (px <= 0) return;
++	s.trisSeen++; if (!through) Target().tris++;
++	Fill(px, Uv(a, b, c, through) / A, through);
++	if (!through) { const VertexData *v[3] = { &a, &b, &c }; bool sh; if (Lost(v, 3, sh)) { s.lostTris++; s.lostPx += px; if (sh) { s.lostShiftTris++; s.lostShiftPx += px; } } }
++}
++void Rect(const VertexData &a, const VertexData &b, bool through) {
++	s.rects++;
++	const double x0 = a.screenpos.x / 16.0, y0 = a.screenpos.y / 16.0, x1 = b.screenpos.x / 16.0, y1 = b.screenpos.y / 16.0;
++	const double p[4][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
++	const double px = Clip(p, 4); if (px <= 0) return;
++	double u = fabs((double)(b.texturecoords.x - a.texturecoords.x) * (b.texturecoords.y - a.texturecoords.y)); if (!through) u *= (double)gstate.getTextureWidth(0) * gstate.getTextureHeight(0);
++	Fill(px, std::isfinite(u) ? u / fabs((x1 - x0) * (y1 - y0)) : 0, through);
++	if (!through) { const VertexData *v[2] = { &a, &b }; bool sh; if (Lost(v, 2, sh)) s.lostRects++; }
++}
++}
+diff --git a/GPU/Software/HwStats.h b/GPU/Software/HwStats.h
+new file mode 100644
+index 0000000..73fe16f
+--- /dev/null
++++ b/GPU/Software/HwStats.h
+@@ -0,0 +1,20 @@
++#pragma once
++// Counts what the PSP's own GE has to do for a frame at 1x and at 2x, and which triangles its 4096 pixel
++// coordinate range would drop at 2x. Only with HWSTATS=<file>.
++#include <cstdint>
++#include "GPU/Software/TransformUnit.h"
++namespace HwStats {
++struct S {
++	double runs, prims, verts, vertNs, tris, trisSeen, px, pxThrough, rects;
++	double ns1, ns2;          // fill time
++	double lostTris, lostPx, lostShiftTris, lostShiftPx; // 3D triangles out of range at 2x; of them, those that fit with another centre
++	double rttPx;             // pixels not drawn into a 480 wide target
++	double selfPx;
++	double lostRects;
++};
++extern S s; extern bool on;
++void Vertices(u32 vtype, int n);
++void Tri(const VertexData &a, const VertexData &b, const VertexData &c, bool through);
++void Rect(const VertexData &a, const VertexData &b, bool through);
++void Run();
++}
+diff --git a/GPU/Software/SoftGpu.cpp b/GPU/Software/SoftGpu.cpp
+index e44a586..a4d4226 100644
+--- a/GPU/Software/SoftGpu.cpp
++++ b/GPU/Software/SoftGpu.cpp
+@@ -42,6 +42,7 @@
+ #include "GPU/Software/Rasterizer.h"
+ #include "GPU/Software/Sampler.h"
+ #include "GPU/Software/SoftGpu.h"
++#include "GPU/Software/HwStats.h"
+ #include "GPU/Software/TransformUnit.h"
+ #include "GPU/Common/DrawEngineCommon.h"
+ #include "GPU/Common/PresentationCommon.h"
+@@ -964,6 +965,7 @@ void SoftGPU::Execute_Prim(u32 op, u32 diff) {
+ 		return;
+ 	}
+ 
++	if (HwStats::on) HwStats::Vertices(gstate.vertType, count);
+ 	const void *verts = Memory::GetPointerUnchecked(gstate_c.vertexAddr);
+ 	const void *indices = NULL;
+ 
+@@ -1191,11 +1193,14 @@ void SoftGPU::Execute_LoadClut(u32 op, u32 diff) {
+ 	dirtyFlags_ |= SoftDirty::SAMPLER_CLUT;
+ }
+ 
++// PSP memory standing in for the upper half of 4 MB of video memory.
++u32 g_hiresMemory = 0;
++
+ void SoftGPU::Execute_FramebufPtr(u32 op, u32 diff) {
+ 	// We assume fb.data won't change while we're drawing.
+ 	if (diff) {
+ 		drawEngine_->transformUnit.Flush(this, "framebuf");
+-		fb.data = Memory::GetPointerWriteUnchecked(gstate.getFrameBufAddress());
++		fb.data = (gstate.fbptr & 0x200000) && g_hiresMemory ? Memory::GetPointerWriteUnchecked(g_hiresMemory + gstate.getFrameBufRawAddress()) : Memory::GetPointerWriteUnchecked(gstate.getFrameBufAddress());
+ 	}
+ }
+ 
+@@ -1224,6 +1229,7 @@ void SoftGPU::Execute_ZbufPtr(u32 op, u32 diff) {
+ void SoftGPU::UpdateDepthBuffer() {
+ 	// The GE ignores the mirror bits of its own pointers (exp89). Draws that go outside reach the mirrors,
+ 	// which map back to VRAM.
++	depthbuf.vram = Memory::GetPointerWriteUnchecked((gstate.zbptr & 0x200000) && g_hiresMemory ? g_hiresMemory : 0x04000000);
+ 	depthbuf.base = gstate.getDepthBufAddress() & 0x001FFFF0;
+ 	depthbuf.translation = GetAddrTranslation();
+ 	depthbuf.layout = GetDepthLayout(depthbuf.translation, gstate.FrameBufFormat() == GE_FORMAT_8888);
+diff --git a/GPU/Software/hires.c b/GPU/Software/hires.c
+new file mode 100644
+index 0000000..11c0e8a
+--- /dev/null
++++ b/GPU/Software/hires.c
+@@ -0,0 +1,299 @@
++#include "hires.h"
++#include <string.h>
++#define HR_LOG
++#ifdef HR_LOG
++#include <stdio.h>
++#include <stdlib.h>
++#endif
++HrStats hr_stats;
++enum { W = 480, H = 272, HW = 960, HH = 544 };
++static HrSetup S;
++static uint32_t reg[256];   // the game's own words
++static uint32_t ge[256];    // what the GE has
++static uint32_t *o;
++static struct { int valid, dirty, loaded; uint32_t address, bytes; int stride, format; } own;
++static uint32_t big[16]; static int bigs;
++static uint32_t vaddr, iaddr, origin, arena_at; static int vaddr_moved;
++static uint32_t z_owner;
++static int hf; // format of the big picture: the game's own, or for 32 bits what S.format says
++static uint32_t sprites_down, sprites_up;
++
++// Registers that depend on the size of the target. They are held back until a draw needs them.
++static const uint8_t held[] = {0x15,0x16,0x42,0x43,0x45,0x46,0x4C,0x4D,0x9C,0x9D,0x9E,0x9F,0xD2,0xD4,0xD5};
++static uint8_t is_held[256];
++static const uint8_t used[] = {0x12,0x17,0x1D,0x1E,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x27,0x28,0x50,0xA0,0xA8,0xB8,0xC2,0xC3,0xC6,0xC7,0xC8,0xC9,0xD3,0xE7,0xE8,0xE9};
++
++static void put(uint32_t c, uint32_t v) { *o++ = c << 24 | (v & 0xffffff); }
++static void set(uint32_t c, uint32_t v) { uint32_t w = c << 24 | (v & 0xffffff); if (ge[c] != w) { ge[c] = w; *o++ = w; } }
++static float f24(uint32_t w) { uint32_t b = w << 8; float f; memcpy(&f, &b, 4); return f; }
++static uint32_t to24(float f) { uint32_t b; memcpy(&b, &f, 4); return b >> 8; }
++static int bpp(int f) { return f == 3 ? 4 : 2; }
++static void vertices_at(uint32_t a) {
++	a -= origin;
++	put(0x10, a >> 8 & 0xff0000); put(0x01, a); *o++ = reg[0x10]; vaddr_moved = 1;
++}
++static uint32_t arena(uint32_t n) {
++	n = (n + 15) & ~15u;
++	if (arena_at + n > S.arena + S.arena_size) { arena_at = S.arena + 4096; hr_stats.arena_wraps++; }
++	uint32_t a = arena_at; arena_at += n; return a;
++}
++static void fb_regs(uint32_t *a, int *stride, int *format) {
++	*a = reg[0x9C] & 0x1ffff0; *stride = reg[0x9D] & 0x7fc; *format = reg[0xD2] & 3;
++}
++static int overlap(uint32_t a, uint32_t n) {
++	if (!own.valid) return 0;
++	if ((a & 0x3f800000) != 0x04000000) return 0;
++	a &= 0x1fffff;
++	return a < own.address + own.bytes && own.address < a + n;
++}
++
++static void plain(void) { // state for copying a picture
++	static const uint8_t off[] = {0x17,0x1D,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x27,0x28,0xD3};
++	for (unsigned i = 0; i < sizeof off; i++) set(off[i], 0);
++	set(0x1E, 1); set(0x12, 0x800000 | 2 << 7 | 2); set(0x50, 0); set(0xC2, 0); set(0xC8, 0); set(0xC9, 3); set(0xC7, 0x101);
++	set(0xE7, 1); set(0xE8, 0); set(0x4C, 0); set(0x4D, 0); set(0x15, 0); set(0xD4, 0);
++}
++static void back(void) { for (unsigned i = 0; i < sizeof used; i++) set(used[i], reg[used[i]]); put(0xCB, 0); }
++
++// The big picture into the game's own buffer, averaging 2x2 pixels.
++static void resolve(void) {
++	if (!own.valid || !own.dirty) return;
++	hr_stats.resolves++;
++	plain(); set(0xE9, hf ? 0 : 0xff); set(0xC9, hf ? 0x103 : 3);
++	set(0x9C, own.address); set(0x9D, own.stride); set(0xD2, own.format);
++	set(0x16, (H - 1) << 10 | (W - 1)); set(0xD5, (H - 1) << 10 | (W - 1));
++	set(0xC3, hf); set(0xC6, 0x101); set(0xB8, 0x909);
++	put(0xCB, 0);
++	for (int part = 0; part < 4; part++) {
++		uint32_t t = S.hi_texture + ((part & 1) * 512 + (part >> 1) * 512 * HW) * 2;
++		set(0xA0, t); set(0xA8, (t >> 8 & 0xff0000) | HW);
++		vertices_at(sprites_down + part * 8 * 20);
++		put(0x04, 6 << 16 | (part & 1 ? 14 : 16));
++	}
++	back();
++	own.dirty = 0;
++}
++// The game's own buffer into the big picture, each pixel four times.
++static void load(void) {
++	hr_stats.loads++;
++	plain(); set(0xE9, 0); set(0xC9, 0x103);
++	set(0x9C, S.hi_color); set(0x9D, HW); set(0xD2, hf);
++	set(0x16, (HH - 1) << 10 | (HW - 1)); set(0xD5, (HH - 1) << 10 | (HW - 1));
++	set(0xC3, own.format); set(0xC6, 0); set(0xB8, 0x909);
++	uint32_t t = 0x04000000 | own.address;
++	set(0xA0, t); set(0xA8, (t >> 8 & 0xff0000) | own.stride);
++	put(0xCB, 0);
++	vertices_at(sprites_up); put(0x04, 6 << 16 | 30);
++	back();
++	own.dirty = 0; own.loaded = 1;
++}
++
++// What 2 MB of video memory would cost: the pixels moved out and in, counted in blocks of 16x16.
++static uint8_t touched[17][30], low_touched[32][64]; static uint32_t low_at = ~0u; static int low_bpp; static float uvbox[4];
++static int blocks(uint8_t *map, int w, int h, int x0, int y0, int x1, int y1, int mark) {
++	int n = 0;
++	x0 = x0 < 0 ? 0 : x0 >> 4; y0 = y0 < 0 ? 0 : y0 >> 4; x1 = (x1 + 15) >> 4; y1 = (y1 + 15) >> 4; if (x1 > w) x1 = w; if (y1 > h) y1 = h;
++	for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) { n += map[y * w + x] != mark; map[y * w + x] = mark; }
++	return n;
++}
++static void end_low(void) {
++	if (low_at == ~0u) return;
++	int n = 0; for (unsigned i = 0; i < sizeof low_touched; i++) n += low_touched[0][i];
++	hr_stats.low_px += n * 256 * low_bpp / 2; hr_stats.low_segments++; memset(low_touched, 0, sizeof low_touched); low_at = ~0u;
++}
++
++static int size_of(uint32_t t, int *pos, int *stride_pos) {
++	static const uint8_t cs[4] = {0,1,2,4}, col[8] = {0,0,0,0,2,2,2,4};
++	int at = 0, al = 1;
++#define ADD(e, n) if (e) { int e_ = e; at = (at + e_ - 1) & -e_; at += e_ * (n); if (e_ > al) al = e_; }
++	ADD(cs[t >> 9 & 3], (int)(t >> 14 & 7) + 1)
++	ADD(cs[t & 3], 2)
++	ADD(col[t >> 2 & 7], 1)
++	ADD(cs[t >> 5 & 3], 3)
++	int p = cs[t >> 7 & 3];
++	if (!p) p = 1;
++	at = (at + p - 1) & -p; *pos = at; ADD(p, 3)
++	at = (at + al - 1) & -al; *stride_pos = at;
++	return at * (int)((t >> 18 & 7) + 1);
++}
++
++// Vertices of a 2D draw with positions twice as large, in memory of our own.
++static uint32_t double_vertices(uint32_t count, uint32_t *first_out, int box[4]) {
++	uint32_t t = reg[0x12]; int pos, one, size = size_of(t, &pos, &one), kind = t >> 7 & 3;
++	uint32_t lo = 0, hi = count;
++	int idx = t >> 11 & 3;
++	if (idx) {
++		int is = idx == 1 ? 1 : idx == 2 ? 2 : 4;
++		const uint8_t *p = S.memory(S.user, iaddr, count * is);
++		if (!p) return 0;
++		lo = ~0u; hi = 0;
++		for (uint32_t i = 0; i < count; i++) {
++			uint32_t v = is == 1 ? p[i] : is == 2 ? ((const uint16_t *)p)[i] : ((const uint32_t *)p)[i] & 0xffff;
++			if (v < lo) lo = v; if (v + 1 > hi) hi = v + 1;
++		}
++	}
++	uint32_t bytes = (hi - lo) * size;
++	const uint8_t *from = S.memory(S.user, vaddr + lo * size, bytes);
++	if (!from || !bytes) return 0;
++	uint32_t a = arena(bytes); uint8_t *to = S.memory(S.user, a, bytes);
++	memcpy(to, from, bytes);
++	int morphs = (t >> 18 & 7) + 1;
++	for (uint32_t i = 0; i < (hi - lo) * morphs; i++) {
++		uint8_t *p = to + i * one + pos; int x, y;
++		if (kind == 3) { float f[2]; memcpy(f, p, 8); x = f[0]; y = f[1]; f[0] *= 2; f[1] *= 2; memcpy(p, f, 8); }
++		else if (kind == 2) { int16_t s[2]; memcpy(s, p, 4); x = s[0]; y = s[1];
++			for (int k = 0; k < 2; k++) s[k] = s[k] > 16383 ? 32767 : s[k] < -16384 ? -32768 : s[k] * 2;
++			memcpy(p, s, 4); }
++		else { x = (int8_t)p[0]; y = (int8_t)p[1]; }
++		if (t & 3) {
++			static const uint8_t cs[4] = {0,1,2,4}; int wb = cs[t >> 9 & 3] * ((t >> 14 & 7) + 1), cz = cs[t & 3]; const uint8_t *q = to + i * one + ((wb + cz - 1) & -cz); float u, v;
++			if (cz == 4) { memcpy(&u, q, 4); memcpy(&v, q + 4, 4); } else if (cz == 2) { u = ((const uint16_t *)q)[0]; v = ((const uint16_t *)q)[1]; } else { u = q[0]; v = q[1]; }
++			if (u < uvbox[0]) uvbox[0] = u; if (v < uvbox[1]) uvbox[1] = v; if (u > uvbox[2]) uvbox[2] = u; if (v > uvbox[3]) uvbox[3] = v;
++		}
++		if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y;
++	}
++	hr_stats.doubled += hi - lo;
++	*first_out = a - lo * size;
++	return 1;
++}
++
++static int is_big(uint32_t a, int stride) {
++	if (stride < W || stride > 1024 || a + stride * 2 * H > 0x200000) return 0;
++	uint32_t s = reg[0xD5]; int w = (s & 0x3ff) + 1, h = (s >> 10 & 0x3ff) + 1;
++	if (w > 512 || h > 272 + 16) return 0; // the game draws more than the screen itself
++	int vw = (int)(2 * f24(reg[0x42])), vh = (int)(2 * f24(reg[0x43])); if (vw < 0) vw = -vw; if (vh < 0) vh = -vh;
++	for (int i = 0; i < bigs; i++) if (big[i] == a) return 1;
++	if (a == (S.display & 0x1ffff0) && S.display) goto yes;
++	if (w >= 440 && h >= 240 && ((reg[0x12] & 0x800000) || (vw >= 440 && vh >= 224))) goto yes;
++	return 0;
++yes:
++	if (bigs < 16) big[bigs++] = a;
++	return 1;
++}
++
++static void draw(uint32_t word) {
++	uint32_t a, count = word & 0xffff; int stride, format, through = reg[0x12] >> 23 & 1, clear = reg[0xD3] & 1;
++	int pos, one, size = size_of(reg[0x12], &pos, &one), idx = reg[0x12] >> 11 & 3, prim = (word >> 24) == 4;
++	fb_regs(&a, &stride, &format);
++	hr_stats.prims++;
++	int dx = 0, dy = 0, hi;
++	if (own.valid && a > own.address && a < own.address + own.bytes && stride == own.stride && format == own.format) {
++		uint32_t px = (a - own.address) / bpp(format); dx = px % stride; dy = px / stride; a = own.address; hi = dx < W;
++	} else hi = is_big(a, stride);
++	int box[4] = {99999, 99999, -99999, -99999}; uint32_t first = 0; int moved = 0;
++	uvbox[0] = uvbox[1] = 1e6f; uvbox[2] = uvbox[3] = -1e6f;
++	if (hi && prim && through && count) moved = double_vertices(count, &first, box);
++#ifdef HR_LOG
++	if (hi && through && !moved) fprintf(stderr, "HR undoubled kind %d count %d vt %06x vaddr %08x\n", word >> 24, count, reg[0x12] & 0xffffff, vaddr);
++	if (getenv("HRLOG")) fprintf(stderr, "HR %d %08x hi %d fb %06x/%d/%d z %06x vt %06x tex %d %06x%02x %d/%d clear %x blend %d %06x %06x %06x atest %d st %d %06x cm %06x am %06x sc %06x box %d %d %d %d at %d ct %d fog %d logic %d\n", hr_stats.prims, word, hi, a, stride, format, reg[0x9e]&0xffffff, reg[0x12]&0xffffff, reg[0x1e]&1, reg[0xa8]>>16&255, reg[0xa0]&0xffffff, reg[0xa8]&0x7ff, reg[0xc3]&15, reg[0xd3]&0xffff, reg[0x21]&1, reg[0xdf]&0xffffff, reg[0xe0]&0xffffff, reg[0xe1]&0xffffff, reg[0x22]&1, reg[0x24]&1, reg[0xdd]&0xffffff, reg[0xe8]&0xffffff, reg[0xe9]&0xffffff, reg[0xd5]&0xffffff, box[0], box[1], box[2], box[3], reg[0x25]&1, reg[0x27]&1, reg[0x1f]&1, reg[0x28]&1);
++#endif
++	if (hi) {
++		if (!own.valid || own.address != a || own.stride != stride || own.format != format) {
++			if (own.valid) { hr_stats.switches++; resolve(); }
++			own.valid = 1; own.address = a; own.stride = stride; own.format = format; hf = format == 3 ? S.format : format; own.bytes = stride * H * bpp(format); own.dirty = own.loaded = 0;
++		}
++	} else if (overlap(0x04000000 | a, stride * ((reg[0xD5] >> 10 & 0x3ff) + 1) * bpp(format))) { resolve(); own.valid = 0; }
++	if ((reg[0x1E] & 1) && !clear) {
++		uint32_t t = (reg[0xA0] & 0xffffff) | (reg[0xA8] << 8 & 0xff000000);
++		static const uint8_t bits[16] = {16,16,16,32,4,8,16,32,4,8,8,0,0,0,0,0};
++		uint32_t n = ((reg[0xA8] & 0x7ff) << (reg[0xB8] >> 8 & 15)) * bits[reg[0xC3] & 15] / 8;
++		if (overlap(t, n)) {
++			int full = !moved || !(reg[0x12] & 3) || (int)(reg[0xA8] & 0x7ff) != own.stride, px = ((t & 0x1fffff) - own.address) / bpp(own.format), tx = px % own.stride, ty = px / own.stride;
++			int b = full ? blocks(touched[0], 30, 17, 0, 0, W, H, 0) : blocks(touched[0], 30, 17, tx + (int)uvbox[0], ty + (int)uvbox[1], tx + (int)uvbox[2] + 1, ty + (int)uvbox[3] + 1, 0);
++			hr_stats.back_px += b * 256; hr_stats.back_draws += b != 0;
++		}
++		if (overlap(t, n)) { if (hi) hr_stats.self++; resolve(); }
++		if ((t & 0x3fe00000) == 0x04600000 || (t & 0x3fe00000) == 0x04200000) hr_stats.depth_textures++;
++	}
++	if (hi && !own.loaded) {
++		if (clear && (reg[0xD3] & 0x100) && box[0] <= 0 && box[1] <= 0 && box[2] >= W && box[3] >= H && (reg[0xD5] & 0x3ff) >= W - 1 && (reg[0xD5] >> 10 & 0x3ff) >= H - 1 && !(reg[0xD4] & 0xfffff)) own.loaded = 1;
++		else load();
++	}
++	if (hi) {
++		hr_stats.hi_prims++;
++		if (!clear && format && !hf) { // draws that need the alpha that 565 lacks
++			uint32_t b = reg[0xDF], s = b & 15, d = b >> 4 & 15;
++			if ((reg[0x24] & 1) || ((reg[0x21] & 1) && (b >> 8 & 7) < 3 && (s == 4 || s == 5 || s == 8 || s == 9 || d == 4 || d == 5 || d == 8 || d == 9))) hr_stats.alpha++;
++		}
++		int ztest = (reg[0x23] & 1) || (clear && (reg[0xD3] & 0x400));
++		if (ztest) { uint32_t z = reg[0x9E] & 0x1ffff0; if (z_owner != z && z_owner != ~0u) hr_stats.z_changes++; z_owner = z; }
++		set(0x9C, S.hi_color + (dy * 2 * HW + dx * 2) * 2); set(0x9D, HW); set(0xD2, hf);
++		set(0x9E, S.hi_depth + (dy * 2 * HW + dx * 2) * 2); set(0x9F, HW);
++		uint32_t s1 = reg[0xD4], s2 = reg[0xD5], r2 = reg[0x16], r1 = reg[0x15];
++#define DBL(w, add) ({ uint32_t x_ = ((w) & 0x3ff) * 2 + add, y_ = ((w) >> 10 & 0x3ff) * 2 + add; (y_ > 1023 ? 1023 : y_) << 10 | (x_ > 1023 ? 1023 : x_); })
++		uint32_t e = DBL(s2, 1); if ((e & 0x3ff) >= HW) e = (e & ~0x3ffu) | (HW - 1); if ((e >> 10) >= HH) e = (e & 0x3ff) | (HH - 1) << 10;
++		set(0xD4, DBL(s1, 0)); set(0xD5, e); set(0x15, DBL(r1, 0)); set(0x16, DBL(r2, 1));
++		if (!through) {
++			float ox = 2048 - HW / 2, oy = 2048 - HH / 2;
++			set(0x42, to24(2 * f24(reg[0x42]))); set(0x43, to24(2 * f24(reg[0x43])));
++			set(0x45, to24(ox + 2 * (f24(reg[0x45]) - (reg[0x4C] & 0xffff) / 16.0f)));
++			set(0x46, to24(oy + 2 * (f24(reg[0x46]) - (reg[0x4D] & 0xffff) / 16.0f)));
++			set(0x4C, (uint32_t)(ox * 16)); set(0x4D, (uint32_t)(oy * 16));
++		}
++		own.dirty = 1; end_low();
++		int X0 = s1 & 0x3ff, Y0 = s1 >> 10 & 0x3ff, X1 = (s2 & 0x3ff) + 1, Y1 = (s2 >> 10 & 0x3ff) + 1;
++		if (moved) { if (box[0] > X0) X0 = box[0]; if (box[1] > Y0) Y0 = box[1]; if (box[2] < X1) X1 = box[2]; if (box[3] < Y1) Y1 = box[3]; }
++		blocks(touched[0], 30, 17, X0 + dx, Y0 + dy, X1 + dx, Y1 + dy, 1);
++	} else { if (low_at != a) end_low(); low_at = a; low_bpp = bpp(format);
++		blocks(low_touched[0], 64, 32, reg[0xD4] & 0x3ff, reg[0xD4] >> 10 & 0x3ff, (reg[0xD5] & 0x3ff) + 1 > (uint32_t)stride ? stride : (int)(reg[0xD5] & 0x3ff) + 1, (reg[0xD5] >> 10 & 0x3ff) + 1, 1); }
++	if (!hi) for (unsigned i = 0; i < sizeof held; i++) set(held[i], reg[held[i]]);
++	if (moved) vertices_at(first);
++	else if (vaddr_moved) { vertices_at(vaddr); vaddr_moved = 0; }
++	*o++ = word;
++	if (prim) { if (idx) iaddr += count * (idx == 1 ? 1 : idx == 2 ? 2 : 4); else vaddr += count * size; }
++	else hr_stats.own++;
++}
++
++static void transfer(uint32_t word) {
++	uint32_t src = (reg[0xB2] & 0xffffff) | (reg[0xB3] << 8 & 0xff000000), dst = (reg[0xB4] & 0xffffff) | (reg[0xB5] << 8 & 0xff000000);
++	int b = word & 1 ? 4 : 2, h = (reg[0xEE] >> 10 & 0x3ff) + 1;
++	int sy = reg[0xEB] >> 10 & 0x3ff, dy = reg[0xEC] >> 10 & 0x3ff, ss = (reg[0xB3] & 0x7f8) * b, ds = (reg[0xB5] & 0x7f8) * b;
++	int d = overlap(dst + dy * ds, ds * h);
++	if (d || overlap(src + sy * ss, ss * h)) resolve();
++	*o++ = word;
++	if (d) own.valid = 0;
++}
++
++int hr_words(const uint32_t *in, int count, uint32_t *out) {
++	o = out;
++	for (int i = 0; i < count; i++) {
++		uint32_t w = in[i], c = w >> 24;
++		switch (c) {
++		case 0x01: vaddr = ((reg[0x10] << 8 & 0x0f000000) | (w & 0xffffff)) + origin; vaddr_moved = 0; *o++ = w; break;
++		case 0x02: iaddr = ((reg[0x10] << 8 & 0x0f000000) | (w & 0xffffff)) + origin; *o++ = w; break;
++		case 0x13: origin = w << 8; *o++ = w; break;
++		case 0x04: case 0x05: case 0x06: draw(w); break;
++		case 0xEA: transfer(w); break;
++		default:
++			reg[c] = w;
++			if (is_held[c]) break;
++			ge[c] = w; *o++ = w;
++		}
++	}
++	return o - out;
++}
++int hr_finish(uint32_t *out) { o = out; end_low(); resolve(); return o - out; }
++int hr_touch(uint32_t a, uint32_t n, int write, uint32_t *out) {
++	o = out;
++	if (overlap(a, n)) { resolve(); if (write) own.valid = 0; }
++	return o - out;
++}
++uint32_t hr_owner(void) { return own.valid ? 0x04000000 | own.address : 0; }
++
++static void sprite(int16_t *p, int x0, int y0, int x1, int y1, int u0, int v0, int u1, int v1) {
++	int16_t v[10] = {(int16_t)u0, (int16_t)v0, (int16_t)x0, (int16_t)y0, 0, (int16_t)u1, (int16_t)v1, (int16_t)x1, (int16_t)y1, 0}; memcpy(p, v, 20);
++}
++void hr_init(const HrSetup *setup, const uint32_t regs[256]) {
++	S = *setup; memset(&own, 0, sizeof own); memset(&hr_stats, 0, sizeof hr_stats); bigs = 0; z_owner = ~0u; vaddr_moved = 1;
++	for (int i = 0; i < 256; i++) { reg[i] = (uint32_t)i << 24 | (regs[i] & 0xffffff); ge[i] = reg[i]; }
++	memset(is_held, 0, sizeof is_held); for (unsigned i = 0; i < sizeof held; i++) is_held[held[i]] = 1;
++	origin = 0; sprites_down = S.arena; sprites_up = S.arena + 1024; arena_at = S.arena + 4096;
++	int16_t *p = S.memory(S.user, S.arena, 4096);
++	for (int part = 0; part < 4; part++) for (int i = 0; i < 8; i++) {
++		int x = (part & 1) * 256, y = (part >> 1) * 256, y1 = part >> 1 ? H : 256;
++		int xe = x + i * 32 + 32;
++		sprite(p + (part * 8 + i) * 10, x + i * 32, y, xe, y1, i * 64, 0, i * 64 + 64, (y1 - y) * 2);
++	}
++	for (int i = 0; i < 15; i++) sprite((int16_t *)((char *)p + 1024) + i * 10, i * 64, 0, i * 64 + 64, HH, i * 32, 0, i * 32 + 32, H);
++}
++int hr_format(void) { return hf; }
+diff --git a/GPU/Software/hires.h b/GPU/Software/hires.h
+new file mode 100644
+index 0000000..1850b06
+--- /dev/null
++++ b/GPU/Software/hires.h
+@@ -0,0 +1,31 @@
++// Turns a PSP display list for 480x272 into one that makes the GE itself draw at 960x544.
++// Freestanding C, so that the same file can run in a PSP plugin and in PPSSPP's dump player.
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++typedef struct {
++	void *user;
++	void *(*memory)(void *user, uint32_t address, uint32_t bytes); // NULL if not readable
++	uint32_t hi_color, hi_depth;  // as FBP/ZBP: offsets in video memory
++	uint32_t hi_texture;          // hi_color's address for texturing
++	uint32_t arena, arena_size;   // PSP memory for vertices
++	int format;                   // of the big picture for 32-bit targets: 0 565, 1 5551, 2 4444
++	uint32_t display;             // hint: the address shown, 0 for none
++} HrSetup;
++typedef struct { int prims, hi_prims, resolves, loads, z_changes, doubled, arena_wraps, depth_textures, switches, self, own, alpha, back_px, low_px, low_segments, back_draws; } HrStats;
++extern HrStats hr_stats;
++void hr_init(const HrSetup *setup, const uint32_t regs[256]);
++// Rewrites count words; out needs room for hr_bound(count).
++int hr_words(const uint32_t *in, int count, uint32_t *out);
++static inline int hr_bound(int count) { return count * 200 + 400; }
++// The end of a frame: puts the picture into the game's own buffer.
++int hr_finish(uint32_t *out);
++// Something outside the lists writes (or reads) this memory.
++int hr_touch(uint32_t address, uint32_t bytes, int write, uint32_t *out);
++uint32_t hr_owner(void);
++int hr_format(void);
++#ifdef __cplusplus
++}
++#endif

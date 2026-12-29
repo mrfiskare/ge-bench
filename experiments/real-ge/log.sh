@@ -1,0 +1,1 @@
+f=$(ls /home/user/hrydgard/ppsspp-framedumps/dumps/"$1"* | head -1); HRLOG=1 HIRES=/tmp/x.ppm /home/user/ppbuild/PPSSPPHeadless "$f" --graphics=software --timeout=20 --screenshot-save=/tmp/x.png 2>&1 | grep "^HR"
