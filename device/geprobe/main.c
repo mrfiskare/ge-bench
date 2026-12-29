@@ -211,18 +211,51 @@ static void vertices(void) {
     line("DRAWS 4000 us=%d", run());
 }
 
-static unsigned peek(unsigned address) { return kernel(read_word, 0xa4000000 | address, 0, 0); }
+static unsigned peek(unsigned address) { return kernel(read_word, 0x44000000 | address, 0, 0); }
 
-// The upper half of 4 MB: is it memory of its own, and can the GE draw there? Read in kernel mode, as a
-// program may not reach the upper half.
+// Every word of the lower 2 MB holds its own address. A few other words are written at one of the four
+// places where a PSP with 2 MB shows the same memory, and the whole lower 2 MB searched for changes. Two of
+// the places move the words about, as the depth buffer is stored, so looking at the same offsets only would
+// take a mirror for memory of its own.
+#define ECHOES 4
+static const unsigned echo_offsets[ECHOES] = {0, 0x40, 0x600, 0x1ffff0};
+static struct { int bad, kept, changed; int at[ECHOES]; } echo;
+static int find_echoes(unsigned place) {
+    volatile unsigned *low = (volatile unsigned *)0x44000000, *high = (volatile unsigned *)place;
+    echo.bad = echo.kept = echo.changed = 0;
+    for (unsigned i = 0; i < 0x200000 / 4; i++) low[i] = 0x04000000 + i * 4;
+    for (unsigned i = 0; i < 0x200000 / 4; i++) echo.bad += low[i] != 0x04000000 + i * 4;
+    for (int i = 0; i < ECHOES; i++) high[echo_offsets[i] / 4] = 0x5AC30000 + i;
+    for (int i = 0; i < ECHOES; i++) {
+        echo.kept += high[echo_offsets[i] / 4] == 0x5AC30000u + i;
+        echo.at[i] = -1;
+    }
+    for (unsigned i = 0; i < 0x200000 / 4; i++) {
+        unsigned word = low[i];
+        if (word == 0x04000000 + i * 4) continue;
+        echo.changed++;
+        if (word - 0x5AC30000u < ECHOES) echo.at[word - 0x5AC30000u] = i * 4;
+    }
+    return 0;
+}
+
+// Whether 0x04200000 is memory of its own.
+static int mirrors(const char *size) {
+    int own = 0;
+    for (unsigned place = 0x44200000; place <= 0x44600000; place += 0x200000) {
+        line("MIRROR size=%s place=%08x starting", size, place & 0x0fffffff);
+        int rc = kernel(find_echoes, place, 0, 0);
+        line("MIRROR size=%s place=%08x rc=%d bad=%d kept=%d changed=%d 0>%x 40>%x 600>%x 1ffff0>%x (ffffffff: nowhere)", size,
+             place & 0x0fffffff, rc, echo.bad, echo.kept, echo.changed, echo.at[0], echo.at[1], echo.at[2], echo.at[3]);
+        if (place == 0x44200000) own = rc == 0 && echo.bad == 0 && echo.kept == ECHOES && echo.changed == 0;
+    }
+    line("MIRROR size=%s own=%d", size, own);
+    return own;
+}
+
+// The upper half of 4 MB: can the GE draw there without touching the lower half?
 static void upper(void) {
-    kernel(poke, 0xa4000000, 0x11111111, 0);
-    kernel(poke, 0xa41ffff0, 0x22222222, 0);
-    kernel(poke, 0xa4200000, 0x33333333, 0);
-    kernel(poke, 0xa43ffff0, 0x44444444, 0);
-    unsigned a = peek(0), b = peek(0x1ffff0), c = peek(0x200000), d = peek(0x3ffff0);
-    line("MEMORY low=%08x,%08x high=%08x,%08x own=%d", a, b, c, d,
-         a == 0x11111111 && b == 0x22222222 && c == 0x33333333 && d == 0x44444444);
+    if (!mirrors("4MB")) return;
     for (int part = 0; part < 2; part++) {
         begin(part * 0x200000, GU_PSM_5650, 960, 960, 544, 0x300000);
         sceGuColor(part ? 0xff00ff00 : 0xff0000ff);
@@ -311,7 +344,7 @@ static void show(unsigned at) {
 
 int main(void) {
     sceIoRemove(LOG);
-    line("GEPROBE 1 cpu=%d bus=%d model=%d edram=%x", scePowerGetCpuClockFrequencyInt(),
+    line("GEPROBE 2 cpu=%d bus=%d model=%d edram=%x", scePowerGetCpuClockFrequencyInt(),
          scePowerGetBusClockFrequencyInt(), kuKernelGetModel(), sceGeEdramGetSize());
     for (int i = 0; i < 65536; i++) {
         texture8[i] = i * 7 ^ (i >> 8) * 13;
@@ -336,6 +369,7 @@ int main(void) {
     walk();
     copies(0x04000000);
 
+    mirrors("2MB");
     get_hw = find(get_hw_ids);
     set_size = find(set_size_ids);
     line("SIZE functions hw=%08x set=%08x", get_hw, set_size);
