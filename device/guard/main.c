@@ -11,6 +11,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/dmac.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
@@ -67,35 +68,58 @@ static int displayed(SceDisplayFrameBuf *frame) {
            frame->pitch >= frame->width;
 }
 
+static void copy_rows(uint8_t *to, const uint32_t *from, const SceDisplayFrameBuf *frame, unsigned w, unsigned h) {
+    for (unsigned y = 0; y < h; y++) {
+        sceClibMemcpy(line, from + (y * frame->height / h) * frame->pitch, frame->width * 4);
+        for (unsigned x = 0; x < w; x++) {
+            uint32_t color = line[x * frame->width / w];
+            *to++ = color, *to++ = color >> 8, *to++ = color >> 16;
+        }
+    }
+}
+
 static int picture(const char *token, int full) {
     SceDisplayFrameBuf frame;
     SceUID block = -1;
     uint8_t *out = small;
+    uint32_t *whole = NULL;
+    unsigned held = 0; // bytes at whole
     if (!displayed(&frame)) return -1;
     unsigned w = full ? frame.width : SMALL_W, h = full ? frame.height : SMALL_H;
     unsigned size = HEADER + w * h * 3;
     if (full) {
+        // The DMA's copy ends the block and the picture starts it: a row is read before the picture reaches it.
+        unsigned need = frame.pitch * frame.height * 4, start = (HEADER + 63) & ~63u;
         block = sceKernelAllocMemBlock("ge-bench-picture", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
-                                       (size + 0xfff) & ~0xfffu, NULL);
+                                       (start + need + 0xfff) & ~0xfffu, NULL);
+        if (block >= 0) held = need;
+        else block = sceKernelAllocMemBlock("ge-bench-picture", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+                                            (size + 0xfff) & ~0xfffu, NULL);
         if (block < 0) return block;
         sceKernelGetMemBlockBase(block, (void **)&out);
+        whole = (uint32_t *)(out + start);
     }
-    // Copied by rows into cached memory, and again if another buffer is shown afterwards: the renderer may have
-    // drawn into the first one meanwhile. If a picture is torn all the same, something wrote to the one on screen.
+    // The renderer draws into a buffer again soon after it left the screen, and shows it again a few vblanks
+    // later. So a full picture is first copied whole by DMA, which takes less than a vblank, and only counts if
+    // the same buffer is shown afterwards and no more than one vblank passed: it can't have gone and come back.
     int copies = 0;
+    unsigned raw = frame.pitch * frame.height * 4;
     for (int i = 1; i <= COPIES && !copies; i++) {
         SceDisplayFrameBuf after;
-        uint8_t *to = out + HEADER;
-        for (unsigned y = 0; y < h; y++) {
-            sceClibMemcpy(line, (const uint32_t *)frame.base + (y * frame.height / h) * frame.pitch, frame.width * 4);
-            for (unsigned x = 0; x < w; x++) {
-                uint32_t color = line[x * frame.width / w];
-                *to++ = color, *to++ = color >> 8, *to++ = color >> 16;
-            }
+        const uint32_t *from = (const uint32_t *)frame.base;
+        int vcount = sceDisplayGetVcount(), fast = 0;
+        if (full && raw <= held) fast = sceDmacMemcpy(whole, from, raw) >= 0;
+        if (fast) from = whole;
+        else copy_rows(out + HEADER, from, &frame, w, h);
+        int vblanks = (sceDisplayGetVcount() - vcount) & 0xffff;
+        int same = displayed(&after);
+        if (!same || after.width != frame.width || after.height != frame.height || after.pitch != frame.pitch) {
+            if (fast) copy_rows(out + HEADER, from, &frame, w, h);
+            break;
         }
-        if (!displayed(&after) || after.width != frame.width || after.height != frame.height) break;
-        if (after.base == frame.base) copies = i;
-        else if (i < COPIES) frame = after;
+        if (after.base == frame.base && (vblanks <= 1 || !fast)) copies = i;
+        if (fast && (copies || i == COPIES)) copy_rows(out + HEADER, from, &frame, w, h);
+        if (!copies && i < COPIES) frame = after;
     }
     sceClibMemset(out, ' ', HEADER);
     int n = sceClibSnprintf((char *)out, HEADER, "gg1\t%s\t%u\t%u\t%d", token, w, h, copies);
