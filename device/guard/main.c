@@ -3,6 +3,7 @@
 // without a renderer plugin, hooks nothing and only acts on request files:
 //   request  "TOKEN small|full\n"   saves the displayed picture
 //   request  "TOKEN sample\n"       counts picture changes from WARMUP_US to WARMUP_US + SAMPLE_US
+//   request  "TOKEN film\n"         keeps every new picture, small, until FILMED are kept or FILM_US are over
 //   request  "TOKEN save90\n"      has Adrenaline save or load that slot, as its own menu does
 //   arm      "TOKEN SECONDS\n"      restarts the Vita unless it is renewed in time; 0 disarms
 // Files that are already there when Adrenaline starts are stale: they are removed, never obeyed.
@@ -29,6 +30,10 @@
 #define SMALL_W 240
 #define SMALL_H 136
 #define COPIES 6
+#define FILM_W 160
+#define FILM_H 90
+#define FILMED 70
+#define FILM_US 8000000u
 
 static uint64_t deadline; // 0: not armed
 static uint32_t line[1920]; // as wide as displayed() lets a picture be
@@ -179,6 +184,54 @@ static void sample(const char *token) {
     save(DIR "/sample.tsv", text, n);
 }
 
+// Finds pictures that are shown for a frame or two only. The file is a HEADER, then for each of FILMED pictures
+// its time in us and its buffer's address (another address range means another renderer), then the pictures in
+// RGB565, red in the high bits. All of it takes no more memory than a full picture.
+static int film(const char *token) {
+    enum { FRAME = FILM_W * FILM_H * 2, TABLE = FILMED * 8 };
+    uint8_t *out;
+    char text[64];
+    uint32_t now_rows[ROWS], old_rows[ROWS], base;
+    unsigned count = 0;
+    SceUID block = sceKernelAllocMemBlock("ge-bench-film", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+                                          (HEADER + TABLE + FILMED * FRAME + 0xfff) & ~0xfffu, NULL);
+    if (block < 0) return block;
+    sceKernelGetMemBlockBase(block, (void **)&out);
+    uint32_t *table = (uint32_t *)(out + HEADER);
+    int result = save(DIR "/state", text, sceClibSnprintf(text, sizeof(text), "gg1\tfilming\t%s\n", token));
+    uint64_t start = sceKernelGetSystemTimeWide(), now = 0;
+    while (result >= 0 && count < FILMED && now < FILM_US) {
+        sceDisplayWaitVblankStart();
+        now = sceKernelGetSystemTimeWide() - start;
+        SceDisplayFrameBuf frame;
+        if (!look(now_rows, &base) || !displayed(&frame)) continue;
+        if (count && !sceClibMemcmp(now_rows, old_rows, sizeof(now_rows))) continue;
+        sceClibMemcpy(old_rows, now_rows, sizeof(now_rows));
+        uint16_t *to = (uint16_t *)(out + HEADER + TABLE + count * FRAME);
+        for (unsigned y = 0; y < FILM_H; y++) {
+            const volatile uint32_t *row = (const volatile uint32_t *)frame.base +
+                                           ((2 * y + 1) * frame.height / (2 * FILM_H)) * frame.pitch;
+            for (unsigned x = 0; x < FILM_W; x++) {
+                uint32_t c = row[(2 * x + 1) * frame.width / (2 * FILM_W)];
+                *to++ = (c & 0xf8) << 8 | (c >> 5 & 0x7e0) | (c >> 19 & 0x1f);
+            }
+        }
+        table[2 * count] = (uint32_t)now;
+        table[2 * count + 1] = (uint32_t)(uintptr_t)frame.base;
+        count++;
+    }
+    sceClibMemset(table + 2 * count, 0, (FILMED - count) * 8);
+    sceClibMemset(out, ' ', HEADER);
+    int n = sceClibSnprintf((char *)out, HEADER, "gg1\t%s\t%u\t%u\t%u", token, FILM_W, FILM_H, count);
+    out[n] = '\t';
+    out[HEADER - 1] = '\n';
+    if (result >= 0) result = save(DIR "/film", out, HEADER + TABLE + count * FRAME);
+    if (result >= 0)
+        result = save(DIR "/state", text, sceClibSnprintf(text, sizeof(text), "gg1\tdone\t%s\n", token));
+    sceKernelFreeMemBlock(block);
+    return result;
+}
+
 // Adrenaline's area in PSP memory (SceAdrenaline), and two functions of the emulator at the same offsets in
 // every firmware. NativeRes finds and uses them in the same way (vita/src/adrenaline.rs).
 #define AREA 0xABCDE000u
@@ -268,6 +321,7 @@ static int requests(SceSize size, void *arg) {
             sceClibMemcpy(last, token, 17);
             int result = 0;
             if (!sceClibStrcmp(word, "sample")) sample(token);
+            else if (!sceClibStrcmp(word, "film")) result = film(token);
             else if (!sceClibStrcmp(word, "small") || !sceClibStrcmp(word, "full")) result = picture(token, word[0] == 'f');
             else if (word[4] >= '0' && word[4] <= '9' && word[5] >= '0' && word[5] <= '9' && !word[6] &&
                      (!sceClibStrncmp(word, "save", 4) || !sceClibStrncmp(word, "load", 4)))
