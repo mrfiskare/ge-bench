@@ -6,9 +6,9 @@ A small, reproducible benchmark and regression toolkit that separates PSP game p
 
 **Measure first. Optimize what matters.**
 
-**Status: working on the host, in Vita3K and on a physical Vita, measured so far with generated scenes only.**
-Both commercial playbooks have assisted physical-Vita stock picture-cadence measurements; NativeRes
-performance and output remain unverified. See the [commercial benchmark report](docs/commercial-game-benchmarks.md). ge-bench is a Rust library and CLI
+**Status: in use. Works on the host, in Vita3K and on a physical Vita, with generated scenes and with real games.**
+Real games run unattended: God of War, Need for Speed, Medal of Honor and Daxter, see [real games](docs/real-games.md).
+They have measured stock Adrenaline and builds of the fork. See the [commercial benchmark report](docs/commercial-game-benchmarks.md). ge-bench is a Rust library and CLI
 without dependencies, an optional recorder patch for NativeRes, and one script that runs everything on a device.
 
 ## Quick start on a Vita or in Vita3K
@@ -57,14 +57,14 @@ The ecosystem draws PSP games at the Vita's native 960×544 with GXM, alongside 
 
 | Repository | Role | Status |
 |---|---|---|
-| [ge-gxm](https://github.com/mrfiskare/ge-gxm) | PSP GE → Vita GXM translation core | In development |
-| **ge-bench** (this repository) | Baselines, profiling and regression measurements | Working; generated scenes only |
-| [adrenaline-native-res](https://github.com/mrfiskare/adrenaline-native-res) | Integration fork of NativeRes; the final product | Fork · integration planned |
-| [ge-capture](https://github.com/mrfiskare/ge-capture) | Low-overhead, faithful live GE capture and transport | Planned · scaffold only |
-| [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | Planned · scaffold only |
-| [ge-fast](https://github.com/mrfiskare/ge-fast) | Measured performance patches for ge-gxm | Planned · scaffold only |
-| [ge-present](https://github.com/mrfiskare/ge-present) | Nonblocking frame delivery and pacing | Planned · scaffold only |
-| [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion) | Optional access to a physical Vita for hardware checks | In development |
+| [ge-gxm](https://github.com/mrfiskare/ge-gxm) | PSP GE → Vita GXM translation core | Paused since 29 December 2026: accurate, but too slow in heavy games |
+| **ge-bench** (this repository) | Baselines, profiling and regression measurements | In use, on a real Vita with real games too |
+| [adrenaline-native-res](https://github.com/mrfiskare/adrenaline-native-res) | Integration fork of NativeRes; holds the current renderer, KZODG | Feature work paused for a review, 31 December 2026 |
+| [ge-capture](https://github.com/mrfiskare/ge-capture) | Low-overhead, faithful live GE capture and transport | Implemented in the fork for ge-gxm; documentation only; paused |
+| [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | First work merged into ge-gxm; documentation only; paused |
+| [ge-fast](https://github.com/mrfiskare/ge-fast) | Measured performance patches for ge-gxm | Patches taken into ge-gxm; paused |
+| [ge-present](https://github.com/mrfiskare/ge-present) | Nonblocking frame delivery and pacing | Implemented for the ge-gxm build; paused |
+| [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion) | Optional access to a physical Vita for hardware checks | In use |
 
 ge-bench is independently usable while ge-gxm develops. Its future integration uses a small
 [file-based adapter contract](docs/adapters.md), with no runtime link or assumed unfinished API.

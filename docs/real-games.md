@@ -69,6 +69,8 @@ Build once with `python tools/bench.py build`. Then write `local/games.json`, wh
 - A game can have `"launch": "helper"` with a `path` such as `ms0:/PSP/GAME/NAME/EBOOT.PBP` to use ge-vita-companion's
   `psp-launch` instead of the XMB. That failed for both games
   [in December 2026](commercial-game-benchmarks.md), so the XMB is the default.
+- The guard can film: the request `TOKEN film` keeps up to 70 new pictures at 160×90 within 8 seconds, each with its time
+  and the address of its buffer, in `ux0:data/ge-bench-guard/film`. It finds pictures that are shown for a frame or two.
 - `"look_s": 150` in a game is for judging a new build. The test keeps a full picture at every checkpoint, and after the
   measured button press it stays in the scene for that many seconds with a picture about every 15 seconds, without more
   input. Checkpoints wait at least five minutes, for builds that draw one frame a second. An invalid measurement is
