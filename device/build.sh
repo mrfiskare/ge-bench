@@ -19,7 +19,8 @@ vita-pack-vpk -s "$OUT/env/param.sfo" -b "$OUT/env/eboot.bin" "$OUT/envprobe.vpk
 mkdir -p "$OUT/guard"
 arm-vita-eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror device/guard/main.c -Wl,-q -nostartfiles -nostdlib \
     -o "$OUT/guard/guard.elf" -lSceDisplay_stub -lSceSysmem_stub -lScePower_stub -lSceLibKernel_stub \
-    -lSceKernelThreadMgr_stub -lSceKernelModulemgr_stub -lSceIofilemgr_stub -lSceCompat_stub -ltaihen_stub -lgcc
+    -lSceKernelThreadMgr_stub -lSceKernelModulemgr_stub -lSceIofilemgr_stub -lSceKernelDmacMgr_stub \
+    -lSceCompat_stub -ltaihen_stub -lgcc
 vita-elf-create -e device/guard/exports.yml "$OUT/guard/guard.elf" "$OUT/guard/guard.velf"
 vita-make-fself -c "$OUT/guard/guard.velf" "$OUT/gebench_guard.suprx"
 
